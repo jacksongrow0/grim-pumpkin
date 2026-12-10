@@ -49,7 +49,7 @@ build/install/grim-pumpkin/bin/grim-pumpkin --bind 0.0.0.0:25565 --backend 127.0
 
 Grim keeps its config, database and `permissions.yml` in `./grim` (`--grim-folder <dir>` to move it; `--no-grim`
 relays without Grim). Pass `--pumpkin-folder <Pumpkin's working folder>` so Pumpkin's operators (`data/ops.json`) get
-Grim's staff permissions: alerts, `/grim`. Other players can be given Grim permissions in `permissions.yml`. The
+Grim's staff permissions: alerts, `/grim`. Other players can be given Grim permissions in `permissions.yml`; `op` there makes a player a Grim operator, as on Bukkit (never use `grim.*` for staff: it includes `grim.disabled`, `grim.exempt` and `grim.nosetback`, so Grim would ignore them). The
 launcher passes `-DGrimPlatformOverride=fabric`, which Grim reads at startup; if you start the jar yourself, pass it
 too (or set `GRIMPLATFORMOVERRIDE=fabric`).
 

@@ -42,6 +42,12 @@ final class Permissions {
             # Grim permissions for players on Pumpkin, by player name or UUID ("*": everyone).
             # A permission ending in ".*" covers everything under it; a leading "-" denies.
             # Pumpkin's operators (its data/ops.json) already have Grim's operator permissions: alerts and /grim.
+            # "op" makes a player an operator to Grim, as on Bukkit: every permission whose default is op, and none of
+            # the ones that switch Grim off for them (grim.exempt, grim.disabled, grim.nosetback). "grim.*" grants
+            # those too, so it is no way to make staff: they would never be checked.
+            #
+            # Notch:
+            #   - op
             #
             # Steve:
             #   - grim.alerts
@@ -121,7 +127,7 @@ final class Permissions {
             if (defaultIfUnset != null) return defaultIfUnset;
             fallback = PermissionDefaultValue.OP;
         }
-        boolean op = player != null && ops.contains(player);
+        boolean op = (player != null && ops.contains(player)) || listedAsOp(player, name);
         return switch (fallback) {
             case TRUE -> true;
             case FALSE -> false;
@@ -133,6 +139,17 @@ final class Permissions {
     boolean isOp(UUID player) {
         reloadIfChanged();
         return ops.contains(player);
+    }
+
+    /** "op" in a player's own entry (not "*"): an operator to Grim. */
+    private boolean listedAsOp(UUID player, String name) {
+        Map<String, List<String>> grants = this.grants;
+        for (String who : new String[] {name == null ? null : name.toLowerCase(Locale.ROOT), player == null ? null : player.toString()}) {
+            if (who == null) continue;
+            List<String> list = grants.get(who);
+            if (list != null && list.stream().anyMatch(e -> e.trim().equalsIgnoreCase("op"))) return true;
+        }
+        return false;
     }
 
     private Boolean explicit(UUID player, String name, String perm) {
