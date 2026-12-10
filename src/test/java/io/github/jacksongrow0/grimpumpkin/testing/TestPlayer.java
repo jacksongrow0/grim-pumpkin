@@ -1,0 +1,199 @@
+package io.github.jacksongrow0.grimpumpkin.testing;
+
+import ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketType;
+import ac.grim.grimac.shaded.packetevents.protocol.player.ClientVersion;
+import io.github.jacksongrow0.grimpumpkin.protocol.Wire;
+import io.netty.buffer.ByteBuf;
+import java.io.IOException;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * A headless player that logs in the way Velocity hands one to a backend (modern forwarding, signed with the shared
+ * secret), finishes configuration, and answers what a vanilla client must in play: teleports, keep-alives, pings and
+ * chunk batches.
+ */
+public final class TestPlayer implements AutoCloseable {
+    public final String name;
+    public final UUID id;
+    private final ClientVersion version;
+    private final Conn conn;
+
+    public final AtomicInteger chunks = new AtomicInteger();
+    public final AtomicInteger teleports = new AtomicInteger();
+    public volatile boolean joined;
+    public volatile String disconnect;
+    public volatile double x, y, z;
+    public volatile float yaw, pitch;
+
+    public TestPlayer(String host, int port, int protocol, String name, String secret) throws IOException {
+        this.name = name;
+        this.id = UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(StandardCharsets.UTF_8));
+        this.version = ClientVersion.getById(protocol);
+        this.conn = new Conn(new Socket(host, port));
+        login(host, port, protocol, secret);
+    }
+
+    private int id(PacketType.Configuration.Server type) {
+        return type.getId(version);
+    }
+
+    private int id(PacketType.Configuration.Client type) {
+        return type.getId(version);
+    }
+
+    private int id(PacketType.Play.Server type) {
+        return type.getId(version);
+    }
+
+    private int id(PacketType.Play.Client type) {
+        return type.getId(version);
+    }
+
+    private void login(String host, int port, int protocol, String secret) throws IOException {
+        ByteBuf handshake = Conn.buf();
+        Wire.writeVarInt(handshake, protocol);
+        Wire.writeString(handshake, host);
+        handshake.writeShort(port);
+        Wire.writeVarInt(handshake, 2);
+        conn.send(0x00, handshake);
+        ByteBuf start = Conn.buf();
+        Wire.writeString(start, name);
+        Wire.writeUuid(start, id);
+        conn.send(0x00, start);
+
+        while (true) {
+            Conn.Packet p = conn.read();
+            switch (p.id()) {
+                case 0x00 -> throw new IOException("Disconnected during login: " + Wire.readString(p.body(), 262144));
+                case 0x03 -> conn.threshold(Wire.readVarInt(p.body())); // Set Compression
+                case 0x04 -> answerForwarding(p.body(), secret); // Login Plugin Request
+                case 0x02 -> { // Login Success
+                    conn.send(0x03); // Login Acknowledged
+                    configure();
+                    return;
+                }
+                default -> throw new IOException("Unexpected login packet " + p.id());
+            }
+        }
+    }
+
+    /** Velocity's modern forwarding, version 1: HMAC-SHA256 over address, profile and properties. */
+    private void answerForwarding(ByteBuf request, String secret) throws IOException {
+        int message = Wire.readVarInt(request);
+        String channel = Wire.readString(request, 32767);
+        ByteBuf response = Conn.buf();
+        Wire.writeVarInt(response, message);
+        if (!channel.equals("velocity:player_info")) {
+            response.writeBoolean(false);
+            conn.send(0x02, response);
+            return;
+        }
+        ByteBuf data = Conn.buf();
+        Wire.writeVarInt(data, 1);
+        Wire.writeString(data, "127.0.0.1");
+        Wire.writeUuid(data, id);
+        Wire.writeString(data, name);
+        Wire.writeVarInt(data, 0); // No skin properties.
+        byte[] payload = new byte[data.readableBytes()];
+        data.readBytes(payload);
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            response.writeBoolean(true);
+            response.writeBytes(mac.doFinal(payload));
+            response.writeBytes(payload);
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IOException(e);
+        }
+        conn.send(0x02, response);
+    }
+
+    private void configure() throws IOException {
+        while (true) {
+            Conn.Packet p = conn.read();
+            int id = p.id();
+            if (id == id(PacketType.Configuration.Server.SELECT_KNOWN_PACKS)) {
+                ByteBuf none = Conn.buf();
+                Wire.writeVarInt(none, 0); // Know no packs: the server sends every registry in full.
+                conn.send(id(PacketType.Configuration.Client.SELECT_KNOWN_PACKS), none);
+            } else if (id == id(PacketType.Configuration.Server.KEEP_ALIVE)) {
+                ByteBuf back = Conn.buf();
+                back.writeLong(p.body().readLong());
+                conn.send(id(PacketType.Configuration.Client.KEEP_ALIVE), back);
+            } else if (id == id(PacketType.Configuration.Server.PING)) {
+                ByteBuf back = Conn.buf();
+                back.writeInt(p.body().readInt());
+                conn.send(id(PacketType.Configuration.Client.PONG), back);
+            } else if (id == id(PacketType.Configuration.Server.CODE_OF_CONDUCT)) {
+                conn.send(id(PacketType.Configuration.Client.ACCEPT_CODE_OF_CONDUCT));
+            } else if (id == id(PacketType.Configuration.Server.DISCONNECT)) {
+                throw new IOException("Disconnected during configuration");
+            } else if (id == id(PacketType.Configuration.Server.CONFIGURATION_END)) {
+                conn.send(id(PacketType.Configuration.Client.CONFIGURATION_END_ACK));
+                return;
+            }
+        }
+    }
+
+    /** Plays for {@code millis}: answers the server until then, or until it disconnects the player. */
+    public void play(long millis) throws IOException {
+        long end = System.currentTimeMillis() + millis;
+        while (System.currentTimeMillis() < end && disconnect == null) {
+            Conn.Packet p;
+            try {
+                p = conn.read();
+            } catch (java.net.SocketTimeoutException e) {
+                continue;
+            }
+            int id = p.id();
+            if (id == id(PacketType.Play.Server.JOIN_GAME)) {
+                joined = true;
+            } else if (id == id(PacketType.Play.Server.PLAYER_POSITION_AND_LOOK)) {
+                ByteBuf in = p.body();
+                int teleport = Wire.readVarInt(in);
+                double x = in.readDouble(), y = in.readDouble(), z = in.readDouble();
+                in.skipBytes(3 * Double.BYTES); // Velocity.
+                float yaw = in.readFloat(), pitch = in.readFloat();
+                int relative = in.readInt();
+                this.x = (relative & 0x01) != 0 ? this.x + x : x;
+                this.y = (relative & 0x02) != 0 ? this.y + y : y;
+                this.z = (relative & 0x04) != 0 ? this.z + z : z;
+                this.yaw = (relative & 0x08) != 0 ? this.yaw + yaw : yaw;
+                this.pitch = (relative & 0x10) != 0 ? this.pitch + pitch : pitch;
+                // Since 26.3 the confirmation carries where the client ended up.
+                ByteBuf confirm = Conn.buf();
+                Wire.writeVarInt(confirm, teleport);
+                confirm.writeDouble(this.x).writeDouble(this.y).writeDouble(this.z);
+                confirm.writeFloat(this.yaw).writeFloat(this.pitch);
+                conn.send(id(PacketType.Play.Client.TELEPORT_CONFIRM), confirm);
+                if (teleports.getAndIncrement() == 0) conn.send(id(PacketType.Play.Client.PLAYER_LOADED));
+            } else if (id == id(PacketType.Play.Server.KEEP_ALIVE)) {
+                ByteBuf back = Conn.buf();
+                back.writeLong(p.body().readLong());
+                conn.send(id(PacketType.Play.Client.KEEP_ALIVE), back);
+            } else if (id == id(PacketType.Play.Server.PING)) {
+                ByteBuf back = Conn.buf();
+                back.writeInt(p.body().readInt());
+                conn.send(id(PacketType.Play.Client.PONG), back);
+            } else if (id == id(PacketType.Play.Server.CHUNK_DATA)) {
+                chunks.incrementAndGet();
+            } else if (id == id(PacketType.Play.Server.CHUNK_BATCH_END)) {
+                ByteBuf ack = Conn.buf();
+                ack.writeFloat(25f); // Chunks per tick the client could take.
+                conn.send(id(PacketType.Play.Client.CHUNK_BATCH_ACK), ack);
+            } else if (id == id(PacketType.Play.Server.DISCONNECT)) {
+                disconnect = "kicked";
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        conn.close();
+    }
+}

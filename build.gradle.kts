@@ -1,0 +1,60 @@
+import java.net.URI
+import java.security.MessageDigest
+
+plugins {
+    java
+    application
+}
+
+group = "io.github.jacksongrow0"
+version = "0.1.0-SNAPSHOT"
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+repositories {
+    mavenCentral()
+}
+
+// GrimAC publishes only a Bukkit jar. grim-pumpkin runs it unchanged and never starts its Bukkit entrypoint, so the
+// pinned release is downloaded and checked here rather than taken from a Maven repository. To upgrade, change both.
+val grimUrl = "https://cdn.modrinth.com/data/LJNGWSvH/versions/ToQipIMA/grimac-bukkit-2.3.75-8f94804.jar"
+val grimSha256 = "47bf94e345813ed8fa349feb812bae3e76a70f839e685ab6383ceffb465c6b05"
+val grimJar = layout.buildDirectory.file("grim/grimac.jar")
+
+val downloadGrim by tasks.registering {
+    description = "Downloads the pinned GrimAC jar and checks its SHA-256."
+    outputs.file(grimJar)
+    inputs.property("url", grimUrl)
+    inputs.property("sha256", grimSha256)
+    doLast {
+        val target = grimJar.get().asFile
+        target.parentFile.mkdirs()
+        val bytes = URI(grimUrl).toURL().openStream().use { it.readBytes() }
+        val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        check(actual == grimSha256) { "GrimAC jar checksum mismatch: expected $grimSha256, got $actual" }
+        target.writeBytes(bytes)
+    }
+}
+
+dependencies {
+    // The Netty Grim's PacketEvents expects on the classpath (it doesn't shade one).
+    implementation("io.netty:netty-all:4.1.118.Final")
+    implementation(files(grimJar).builtBy(downloadGrim))
+
+    testImplementation(platform("org.junit:junit-bom:5.13.4"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+application {
+    mainClass = "io.github.jacksongrow0.grimpumpkin.Main"
+}
+
+tasks.test {
+    useJUnitPlatform()
+    // The live test starts a real Pumpkin server when PUMPKIN_BIN points at one; otherwise it is skipped.
+    environment("PUMPKIN_BIN", System.getenv("PUMPKIN_BIN") ?: "")
+    testLogging { events("passed", "skipped", "failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+}
