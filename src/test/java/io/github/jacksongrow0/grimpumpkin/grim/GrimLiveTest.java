@@ -195,28 +195,35 @@ class GrimLiveTest {
     }
 
     @Test
-    void playersViaVersionTranslatesAreExemptNotKicked() throws Exception {
+    void playersViaVersionTranslatesAreCheckedUnlessTooOld() throws Exception {
         assumeTrue(PumpkinServer.binary() != null, "PUMPKIN_BIN is not set");
-        try (TestPlayer old = join("via_old"); TestPlayer same = join("via_same")) {
+        try (TestPlayer old = join("via_old"); TestPlayer same = join("via_same"); TestPlayer prev = join("via_prev")) {
             Thread a = playFor(old, 5_000);
             Thread b = playFor(same, 5_000);
+            Thread c = playFor(prev, 5_000);
             settle(old);
             settle(same);
+            settle(prev);
+            prev.pluginMessage("vv:proxy_details", ("{\"version\":" + (PumpkinServer.PROTOCOL - 1) + "}").getBytes(StandardCharsets.UTF_8));
             // What ViaVersion on a Velocity proxy sends for each player: their real version. Grim's own handling kicks.
             old.pluginMessage("vv:proxy_details", "{\"version\":767,\"versionName\":\"1.21.1\"}".getBytes(StandardCharsets.UTF_8));
             same.pluginMessage("vv:proxy_details", ("{\"version\":" + PumpkinServer.PROTOCOL + ",\"versionName\":\"26.3\"}").getBytes(StandardCharsets.UTF_8));
             Thread.sleep(500);
-            // A player on another version gets physics Grim doesn't simulate: not checked. The server's own: checked.
+            // The release just before the server's is checked as the server's; older ones aren't checked at all.
             for (int i = 0; i < 5; i++) {
                 old.look(0, 120);
                 same.look(0, 120);
+                prev.look(0, 120);
                 Thread.sleep(50);
             }
             a.join();
             b.join();
+            c.join();
+            assertNull(prev.disconnect, "Kicked for ViaVersion's message: " + prev.disconnect);
+            assertTrue(flags.stream().anyMatch(f -> f.startsWith("via_prev: BadPacketsD")), "Grim skipped a 26.2 player: " + flags);
             assertNull(old.disconnect, "Kicked for ViaVersion's message: " + old.disconnect);
             assertNull(same.disconnect, "Kicked for ViaVersion's message: " + same.disconnect);
-            assertTrue(flags.stream().noneMatch(f -> f.startsWith("via_old:")), "Grim checked a translated player: " + flags);
+            assertTrue(flags.stream().noneMatch(f -> f.startsWith("via_old:")), "Grim checked a 1.21 player as 26.3: " + flags);
             assertTrue(flags.stream().anyMatch(f -> f.startsWith("via_same: BadPacketsD")), "Grim stopped checking: " + flags);
             noErrors();
         }

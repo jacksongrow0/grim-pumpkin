@@ -35,6 +35,8 @@ public final class GrimPumpkin implements PacketTap {
 
     private final RelayPacketEvents packets;
     private final RelayPlatform platform;
+    /** Protocols behind the server's still checked as the server's own: 26.2 (776) on a 26.3 (777) server. */
+    private static final int CHECKED_VERSIONS_BEHIND = 1;
     private final int teleportConfirm;
     private final int configPluginMessage;
     private final int playPluginMessage;
@@ -151,7 +153,7 @@ public final class GrimPumpkin implements PacketTap {
             if (direction == Direction.SERVERBOUND) {
                 if ((state == ProtocolState.CONFIGURATION && id == configPluginMessage)
                         || (state == ProtocolState.PLAY && id == playPluginMessage)) {
-                    exemptIfTranslated(grim, packet);
+                    checkOrExemptTranslated(grim, packet);
                 }
                 boolean grimTeleport = state == ProtocolState.PLAY && id == teleportConfirm && grim.confirmsGrimTeleport(packet);
                 grim.received(packet);
@@ -172,18 +174,26 @@ public final class GrimPumpkin implements PacketTap {
 
     /**
      * ViaVersion on a proxy translates players on other Minecraft versions and reports each one's real version to the
-     * server ("vv:proxy_details"). Grim would simulate such a player as the server's version, so it would flag them
-     * for physics their client doesn't have: they are exempted. Players on the server's own version stay checked.
+     * server ("vv:proxy_details"). Grim can't simply be told that version: on Bukkit it sees a player's packets before
+     * ViaVersion translates them and reads them in the client's format, but here they arrive already in the server's.
+     * So Grim simulates every player as the server's version. That is close enough for the release just before the
+     * server's (the same packets, nearly the same physics): those players are checked. Older ones, whose movement
+     * differs enough to be flagged for nothing, are exempted.
      */
-    private void exemptIfTranslated(GrimSession grim, ByteBuf packet) {
+    private void checkOrExemptTranslated(GrimSession grim, ByteBuf packet) {
         var real = GrimSession.viaProxyClientVersion(packet);
         int server = packets.version.getProtocolVersion();
         if (real.isEmpty() || real.getAsInt() == server) return;
+        if (real.getAsInt() >= server - CHECKED_VERSIONS_BEHIND) {
+            LOG.info(grim.name() + " plays protocol " + real.getAsInt() + ", translated by ViaVersion to " + server
+                    + ": checked as " + server);
+            return;
+        }
         var players = GrimAPI.INSTANCE.getPlayerDataManager();
         players.exemptUser(grim.user);
         players.remove(grim.user);
-        LOG.info(grim.name() + " plays on protocol " + real.getAsInt() + ", translated by ViaVersion to " + server
-                + ": not checked by Grim");
+        LOG.info(grim.name() + " plays protocol " + real.getAsInt() + ", translated by ViaVersion to " + server
+                + ": too old to check as " + server + ", not checked by Grim");
     }
 
     private void join(GrimSession grim) {
