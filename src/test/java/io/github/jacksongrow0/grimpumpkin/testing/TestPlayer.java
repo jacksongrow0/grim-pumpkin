@@ -8,6 +8,8 @@ import java.io.IOException;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -30,6 +32,10 @@ public final class TestPlayer implements AutoCloseable {
     /** Teleports with Grim's ids (its setbacks: the sign bit set; Pumpkin's count up from 0). */
     public final AtomicInteger setbacks = new AtomicInteger();
     public volatile boolean joined;
+    public volatile int entityId;
+    public volatile float health = 20;
+    /** Absolute positions Pumpkin broadcast for other entities (Entity Position Sync: moves of 8+ blocks), by id. */
+    public final Map<Integer, List<double[]>> syncs = new ConcurrentHashMap<>();
     public volatile String disconnect;
     public volatile double x, y, z;
     public volatile float yaw, pitch;
@@ -166,6 +172,46 @@ public final class TestPlayer implements AutoCloseable {
         conn.send(id(PacketType.Play.Client.PLAYER_ROTATION), rotation);
     }
 
+    /** Moves to x, y, z (a position-only movement packet), as fast as asked: nothing checks it here. */
+    public void move(double x, double y, double z, boolean onGround) throws IOException {
+        ByteBuf move = Conn.buf();
+        move.writeDouble(x).writeDouble(y).writeDouble(z);
+        move.writeByte(onGround ? 1 : 0);
+        conn.send(id(PacketType.Play.Client.PLAYER_POSITION), move);
+        this.x = x;
+        this.y = y;
+        this.z = z;
+    }
+
+    /**
+     * Falls straight down to {@code groundY} as a vanilla client does, a tick every 50 ms: move by the velocity, then
+     * gravity (0.08) and drag (0.98f); a position packet whenever the position changed, and the tick's end.
+     * {@code claimOnGround}: say "on the ground" all the way down (a NoFall cheat) instead of only on landing.
+     */
+    public void fall(double groundY, boolean claimOnGround) throws IOException, InterruptedException {
+        double vy = 0;
+        while (true) {
+            if (Math.abs(vy) < 0.003) vy = 0;
+            double next = y + vy;
+            boolean landed = next <= groundY;
+            if (landed) {
+                next = groundY;
+                vy = 0; // Landing stops the fall.
+            }
+            boolean moved = Math.abs(next - y) > 2.0E-4;
+            vy = (vy - 0.08) * (double) 0.98F;
+            if (moved) move(x, next, z, landed || claimOnGround);
+            tickEnd();
+            Thread.sleep(50);
+            if (landed) return;
+        }
+    }
+
+    /** The end of a client tick (sent every tick since 1.21.2), which Grim counts ticks by. */
+    public void tickEnd() throws IOException {
+        conn.send(id(PacketType.Play.Client.CLIENT_TICK_END));
+    }
+
     /** Runs a command, as typed after the slash (an unsigned command: no signed arguments). */
     public void command(String line) throws IOException {
         ByteBuf body = Conn.buf();
@@ -201,7 +247,15 @@ public final class TestPlayer implements AutoCloseable {
             }
             int id = p.id();
             if (id == id(PacketType.Play.Server.JOIN_GAME)) {
+                entityId = p.body().readInt();
                 joined = true;
+            } else if (id == id(PacketType.Play.Server.ENTITY_POSITION_SYNC)) {
+                ByteBuf in = p.body();
+                int entity = Wire.readVarInt(in);
+                syncs.computeIfAbsent(entity, k -> new CopyOnWriteArrayList<>())
+                        .add(new double[] {in.readDouble(), in.readDouble(), in.readDouble()});
+            } else if (id == id(PacketType.Play.Server.UPDATE_HEALTH)) {
+                health = p.body().readFloat();
             } else if (id == id(PacketType.Play.Server.PLAYER_POSITION_AND_LOOK)) {
                 ByteBuf in = p.body();
                 int teleport = Wire.readVarInt(in);

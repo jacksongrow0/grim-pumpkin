@@ -5,6 +5,7 @@ import ac.grim.grimac.manager.init.start.AbstractTickEndEvent;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.shaded.packetevents.PacketEvents;
 import ac.grim.grimac.shaded.packetevents.event.PacketListenerPriority;
+import ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketType;
 import ac.grim.grimac.shaded.packetevents.manager.server.ServerVersion;
 import io.github.jacksongrow0.grimpumpkin.protocol.Direction;
 import io.github.jacksongrow0.grimpumpkin.protocol.PacketIds;
@@ -39,8 +40,8 @@ public final class GrimPumpkin implements PacketTap {
     private GrimPumpkin(RelayPacketEvents packets, RelayPlatform platform) {
         this.packets = packets;
         this.platform = platform;
-        this.teleportConfirm = ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketType.Play.Client.TELEPORT_CONFIRM
-                .getId(packets.version.toClientVersion());
+        var client = packets.version.toClientVersion();
+        this.teleportConfirm = PacketType.Play.Client.TELEPORT_CONFIRM.getId(client);
     }
 
     /**

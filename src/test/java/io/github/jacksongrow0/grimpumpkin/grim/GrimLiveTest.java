@@ -194,6 +194,90 @@ class GrimLiveTest {
     }
 
     @Test
+    void movesGrimRejectsNeverReachPumpkin() throws Exception {
+        assumeTrue(PumpkinServer.binary() != null, "PUMPKIN_BIN is not set");
+        try (TestPlayer staff = join(STAFF); TestPlayer cheater = join("cheat_blink")) {
+            Thread watching = playFor(staff, 6_000);
+            Thread playing = playFor(cheater, 5_000);
+            settle(staff);
+            settle(cheater);
+            // A blink: 30 blocks in one move. Grim sets it back; Pumpkin, which checks no movement, mustn't see it.
+            double targetX = cheater.x + 30;
+            cheater.move(targetX, cheater.y, cheater.z, true);
+            cheater.tickEnd();
+            playing.join();
+            watching.join();
+
+            assertTrue(cheater.setbacks.get() > 0, "Grim didn't set the blink back. Flags: " + flags);
+            assertNull(cheater.disconnect, "The cheater was disconnected: " + cheater.disconnect);
+            List<double[]> seen = staff.syncs.getOrDefault(cheater.entityId, List.of());
+            for (double[] at : seen) {
+                assertTrue(Math.abs(at[0] - targetX) > 5, "Pumpkin moved the cheater to the blink: x=" + at[0]);
+            }
+            noErrors();
+        }
+    }
+
+    @Test
+    void fallsAreSimulatedAndNoFallStillHurts() throws Exception {
+        assumeTrue(PumpkinServer.binary() != null, "PUMPKIN_BIN is not set");
+        try (TestPlayer staff = join(STAFF); TestPlayer legit = join("fall_legit"); TestPlayer cheater = join("fall_nofall")) {
+            Thread a = playFor(staff, 9_000);
+            Thread b = playFor(legit, 8_000);
+            Thread c = playFor(cheater, 8_000);
+            settle(staff);
+            settle(legit);
+            settle(cheater);
+            // A stone block each, high in the sky: a known landing whatever the world generated.
+            int bx = (int) Math.floor(staff.x), bz = (int) Math.floor(staff.z), top = 150;
+            ServerWorld world = session(staff).world();
+            staff.command("setblock " + (bx + 3) + " " + top + " " + bz + " minecraft:stone");
+            staff.command("setblock " + (bx - 3) + " " + top + " " + bz + " minecraft:stone");
+            await("the platforms", () -> world.blockId(bx + 3, top, bz) != 0 && world.blockId(bx - 3, top, bz) != 0);
+            double ground = top + 1;
+            int legitTeleports = legit.teleports.get(), cheaterTeleports = cheater.teleports.get();
+            // Ten blocks up: enough for fall damage. (Pumpkin's amount isn't always vanilla's, so the test compares the
+            // cheater with the honest faller. Without Grim the cheater takes none: it claims the ground all the way.)
+            staff.command("tp fall_legit " + (bx + 3.5) + " " + (ground + 10) + " " + (bz + 0.5));
+            staff.command("tp fall_nofall " + (bx - 2.5) + " " + (ground + 10) + " " + (bz + 0.5));
+            await("the teleports up", () -> legit.teleports.get() > legitTeleports && cheater.teleports.get() > cheaterTeleports);
+            double legitGround = ground, cheaterGround = ground;
+            Thread.sleep(500);
+            Thread legitFall = Thread.ofVirtual().start(() -> fall(legit, legitGround, false));
+            Thread cheaterFall = Thread.ofVirtual().start(() -> fall(cheater, cheaterGround, true));
+            legitFall.join();
+            cheaterFall.join();
+            try {
+                await("fall damage", () -> legit.health < 20 && cheater.health < 20);
+            } catch (AssertionError e) {
+                throw new AssertionError("No fall damage: legit " + legit.health + " at y=" + legit.y + " (ground " + legitGround
+                        + "), cheater " + cheater.health + " at y=" + cheater.y + ", setbacks " + legit.setbacks + "/"
+                        + cheater.setbacks + ". Flags: " + flags + "\nPumpkin:\n" + pumpkin.log(), e);
+            }
+            a.join();
+            b.join();
+            c.join();
+
+            List<String> legitFlags = flags.stream().filter(f -> f.startsWith("fall_legit")).toList();
+            assertTrue(legitFlags.isEmpty(), "Grim flagged a vanilla fall: " + legitFlags);
+            assertTrue(flags.stream().anyMatch(f -> f.startsWith("fall_nofall: NoFall") || f.startsWith("fall_nofall: GroundSpoof")),
+                    "Grim didn't flag NoFall. Flags: " + flags);
+            assertEquals(legit.health, cheater.health, "The NoFall cheater took different damage");
+            assertNull(legit.disconnect);
+            assertNull(cheater.disconnect);
+            noErrors();
+        }
+    }
+
+    private static void fall(TestPlayer player, double ground, boolean claimOnGround) {
+        try {
+            player.fall(ground, claimOnGround);
+        } catch (IOException | InterruptedException e) {
+            player.disconnect = e.toString();
+        }
+    }
+
+    @Test
     void grimCommandsRunInTheRelay() throws Exception {
         assumeTrue(PumpkinServer.binary() != null, "PUMPKIN_BIN is not set");
         try (TestPlayer staff = join(STAFF); TestPlayer player = join("not_staff")) {

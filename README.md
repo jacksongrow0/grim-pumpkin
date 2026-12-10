@@ -26,8 +26,15 @@ Not affiliated with GrimAC or Pumpkin.
 3. **Platform services** (done): what Grim asks a server for, from what Pumpkin sends: a copy of Pumpkin's blocks
    (Grim's block resyncs are back on), the server's view of each inventory, item use, vehicles. Permissions from
    Pumpkin's operators and `permissions.yml`; `/grim` commands, tab completion and alerts, answered by the relay.
-4. **Pumpkin specifics** (done for setbacks): Pumpkin kicks a player who confirms a teleport it didn't send ("Send
-   Teleport confirm, but we did not teleport"), so the relay shows Grim the confirmation of its setback and drops it.
+4. **Pumpkin specifics** (done): what changes when the server behind Grim is Pumpkin.
+   - Pumpkin kicks a player who confirms a teleport it didn't send ("Send Teleport confirm, but we did not
+     teleport"), so the relay shows Grim the confirmation of its setback and drops it.
+   - Pumpkin has no movement checks of its own (no "moved too quickly", no "moved wrongly"), so Grim is all there
+     is. Grim cancels a move it sets back, so Pumpkin never sees it: tested with a 30-block blink that another player
+     never sees.
+   - Grim corrects NoFall by rewriting the on-ground flag; Pumpkin computes fall damage from it as vanilla does, so a
+     NoFall cheater takes the same damage as an honest faller (none without Grim). An honest fall, simulated as a
+     vanilla client falls, raises no flags: Grim's prediction agrees with what Pumpkin sends.
 5. **Tests and load**: legit bots raise no flags, cheating bots are caught; CPU per player.
 6. Optionally, a companion Pumpkin plugin (permissions, command suggestions).
 
