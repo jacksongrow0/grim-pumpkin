@@ -7,7 +7,9 @@ import io.netty.buffer.ByteBuf;
 import java.io.IOException;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -25,17 +27,30 @@ public final class TestPlayer implements AutoCloseable {
 
     public final AtomicInteger chunks = new AtomicInteger();
     public final AtomicInteger teleports = new AtomicInteger();
+    /** Teleports with Grim's ids (its setbacks: the sign bit set; Pumpkin's count up from 0). */
+    public final AtomicInteger setbacks = new AtomicInteger();
     public volatile boolean joined;
     public volatile String disconnect;
     public volatile double x, y, z;
     public volatile float yaw, pitch;
+    /** System chat (as raw text: component NBT keeps plain strings readable), command trees and completions seen. */
+    public final List<String> chat = new CopyOnWriteArrayList<>();
+    public volatile String commandTree = "";
+    public final List<String> completions = new CopyOnWriteArrayList<>();
+    /** Full player-inventory contents received (Set Container Content for window 0). */
+    public final AtomicInteger inventoryResends = new AtomicInteger();
 
     public TestPlayer(String host, int port, int protocol, String name, String secret) throws IOException {
         this.name = name;
-        this.id = UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(StandardCharsets.UTF_8));
+        this.id = offlineId(name);
         this.version = ClientVersion.getById(protocol);
         this.conn = new Conn(new Socket(host, port));
         login(host, port, protocol, secret);
+    }
+
+    /** The UUID an offline-mode player of that name has (what the tests forward through Velocity's handshake). */
+    public static UUID offlineId(String name) {
+        return UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(StandardCharsets.UTF_8));
     }
 
     private int id(PacketType.Configuration.Server type) {
@@ -151,6 +166,29 @@ public final class TestPlayer implements AutoCloseable {
         conn.send(id(PacketType.Play.Client.PLAYER_ROTATION), rotation);
     }
 
+    /** Runs a command, as typed after the slash (an unsigned command: no signed arguments). */
+    public void command(String line) throws IOException {
+        ByteBuf body = Conn.buf();
+        Wire.writeString(body, line);
+        conn.send(id(PacketType.Play.Client.CHAT_COMMAND_UNSIGNED), body);
+    }
+
+    /** Asks for completions of {@code text} (with its slash); they arrive in {@link #completions}. */
+    public void complete(String text) throws IOException {
+        ByteBuf body = Conn.buf();
+        Wire.writeVarInt(body, 1); // Transaction id.
+        Wire.writeString(body, text);
+        conn.send(id(PacketType.Play.Client.TAB_COMPLETE), body);
+    }
+
+    public boolean saw(String text) {
+        return chat.stream().anyMatch(line -> line.contains(text));
+    }
+
+    private static String raw(ByteBuf body) {
+        return body.toString(StandardCharsets.ISO_8859_1);
+    }
+
     /** Plays for {@code millis}: answers the server until then, or until it disconnects the player. */
     public void play(long millis) throws IOException {
         long end = System.currentTimeMillis() + millis;
@@ -167,6 +205,7 @@ public final class TestPlayer implements AutoCloseable {
             } else if (id == id(PacketType.Play.Server.PLAYER_POSITION_AND_LOOK)) {
                 ByteBuf in = p.body();
                 int teleport = Wire.readVarInt(in);
+                if (teleport < 0) setbacks.incrementAndGet();
                 double x = in.readDouble(), y = in.readDouble(), z = in.readDouble();
                 in.skipBytes(3 * Double.BYTES); // Velocity.
                 float yaw = in.readFloat(), pitch = in.readFloat();
@@ -197,8 +236,16 @@ public final class TestPlayer implements AutoCloseable {
                 ByteBuf ack = Conn.buf();
                 ack.writeFloat(25f); // Chunks per tick the client could take.
                 conn.send(id(PacketType.Play.Client.CHUNK_BATCH_ACK), ack);
+            } else if (id == id(PacketType.Play.Server.SYSTEM_CHAT_MESSAGE)) {
+                chat.add(raw(p.body()));
+            } else if (id == id(PacketType.Play.Server.DECLARE_COMMANDS)) {
+                commandTree = raw(p.body());
+            } else if (id == id(PacketType.Play.Server.TAB_COMPLETE)) {
+                completions.add(raw(p.body()));
+            } else if (id == id(PacketType.Play.Server.WINDOW_ITEMS)) {
+                if (Wire.readVarInt(p.body()) == 0) inventoryResends.incrementAndGet();
             } else if (id == id(PacketType.Play.Server.DISCONNECT)) {
-                disconnect = "kicked";
+                disconnect = "kicked: " + raw(p.body());
             }
         }
     }

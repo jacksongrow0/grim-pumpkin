@@ -10,7 +10,8 @@ import java.util.logging.Logger;
 /**
  * Runs the relay with Grim: {@code grim-pumpkin --bind 0.0.0.0:25565 --backend 127.0.0.1:25566}. Point the proxy's
  * server entry at the bind address and Pumpkin's Java listener at the backend address. Grim keeps its files in
- * {@code --grim-folder} (default {@code ./grim}); {@code --no-grim} relays without it.
+ * {@code --grim-folder} (default {@code ./grim}); {@code --pumpkin-folder} is Pumpkin's working folder, whose operators
+ * get Grim's staff permissions; {@code --no-grim} relays without Grim.
  */
 public final class Main {
     private static final Logger LOG = Logger.getLogger(Main.class.getName());
@@ -24,12 +25,14 @@ public final class Main {
         String bind = null;
         String backend = null;
         String grimFolder = "grim";
+        String pumpkinFolder = null;
         boolean grim = true;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--bind" -> bind = value(args, ++i);
                 case "--backend" -> backend = value(args, ++i);
                 case "--grim-folder" -> grimFolder = value(args, ++i);
+                case "--pumpkin-folder" -> pumpkinFolder = value(args, ++i);
                 case "--no-grim" -> grim = false;
                 case "--help", "-h" -> {
                     usage();
@@ -47,8 +50,8 @@ public final class Main {
         }
         PacketTap tap = PacketTap.NONE;
         if (grim) {
-            // Pumpkin's permissions aren't visible to the relay yet: nobody gets Grim's staff permissions.
-            tap = GrimPumpkin.install(Path.of(grimFolder), PUMPKIN_PROTOCOL, (player, permission) -> false).tap();
+            tap = GrimPumpkin.install(Path.of(grimFolder), PUMPKIN_PROTOCOL,
+                    pumpkinFolder == null ? null : Path.of(pumpkinFolder)).tap();
         }
         Relay relay = Relay.start(address(bind), address(backend), tap, 0);
         LOG.info("Relaying " + bind + " -> " + backend + (grim ? " with Grim" : " without Grim"));
@@ -77,6 +80,6 @@ public final class Main {
     }
 
     private static void usage() {
-        System.err.println("Usage: grim-pumpkin --bind <host:port> --backend <host:port> [--grim-folder <dir>] [--no-grim]");
+        System.err.println("Usage: grim-pumpkin --bind <host:port> --backend <host:port> [--grim-folder <dir>] [--pumpkin-folder <dir>] [--no-grim]");
     }
 }

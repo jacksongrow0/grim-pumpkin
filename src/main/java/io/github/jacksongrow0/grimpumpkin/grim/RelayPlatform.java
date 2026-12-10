@@ -51,30 +51,36 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BiPredicate;
 import java.util.logging.Logger;
 
 /**
  * Grim's platform services, implemented by the relay. The relay is not the server: what Bukkit would answer from the
- * server's own state comes from what Grim and the relay have seen in packets.
+ * server's own state comes from the packets Pumpkin sent ({@link ServerTracker}): the world's blocks, the player's
+ * inventory. Permissions are Pumpkin's operators plus Grim's own file ({@link Permissions}); {@code /grim} runs in the
+ * relay ({@link RelayCommands}).
  *
- * <p>Not yet tracked (roadmap step 3), so answered conservatively: the world's blocks (Grim's block resync is turned off
- * in the config, see {@link GrimPumpkin}), the player's inventory and vehicle, and item use. Teleports and game mode
- * changes are server actions the relay can't take; Grim's setbacks don't need them (they are packets).
+ * <p>Server actions the relay takes for Grim by sending Pumpkin what a client would: an inventory resend (a click
+ * Pumpkin can't match) and a dismount (a sneak). Teleports and game mode changes it can't take; Grim's setbacks don't
+ * need them (they are packets), but {@code /grim spectate} does, so it says so.
  */
 final class RelayPlatform implements PlatformLoader {
     private final RelayPacketEvents packets;
     private final GrimPlugin plugin;
     private final Logger logger;
-    /** (player UUID, permission) -> granted. Pumpkin's permissions aren't visible to the relay. */
-    private final BiPredicate<UUID, String> permissions;
+    private final Permissions permissions;
     private final Map<UUID, GrimSession> online = new ConcurrentHashMap<>();
+    final RelayCommands commands;
 
-    RelayPlatform(RelayPacketEvents packets, Logger logger, File dataFolder, BiPredicate<UUID, String> permissions) {
+    RelayPlatform(RelayPacketEvents packets, Logger logger, File dataFolder, Permissions permissions) {
         this.packets = packets;
         this.logger = logger;
         this.permissions = permissions;
         this.plugin = new BasicGrimPlugin(logger, dataFolder, "grim-pumpkin", "GrimAC for Pumpkin", List.of("grim-pumpkin"));
+        this.commands = new RelayCommands(senders::wrap, online::values, async);
+    }
+
+    Collection<GrimSession> online() {
+        return online.values();
     }
 
     // ---- Players ---------------------------------------------------------------------------------------------
@@ -132,24 +138,30 @@ final class RelayPlatform implements PlatformLoader {
         @Override public String getName() { return session.name(); }
         @Override public boolean isOnline() { return session.online(); }
         @Override public void kickPlayer(String reason) { session.kick(Component.text(reason)); }
-        @Override public void resyncSharedFlags() {} // Needs the server's entity metadata (step 3).
-        @Override public boolean hasPermission(String permission) { return permissions.test(getUniqueId(), permission); }
+        // Bukkit re-sends the player's own entity flags (sneaking, sprinting...); Pumpkin sends them as they change.
+        @Override public void resyncSharedFlags() {}
+        @Override public boolean hasPermission(String permission) { return permissions.has(getUniqueId(), getName(), permission); }
 
         @Override public boolean hasPermission(String permission, boolean defaultIfUnset) {
-            return permissions.test(getUniqueId(), permission) || defaultIfUnset;
+            return permissions.has(getUniqueId(), getName(), permission, defaultIfUnset);
         }
 
         @Override public void sendMessage(String message) { session.user.sendMessage(Component.text(message)); }
         @Override public void sendMessage(Component message) { session.user.sendMessage(message); }
-        @Override public void updateInventory() {} // Step 3.
+        @Override public void updateInventory() { session.requestInventory(); }
 
         @Override public Vector3d getPosition() {
             GrimPlayer grim = grim(session);
             return grim == null ? new Vector3d(0, 0, 0) : new Vector3d(grim.x, grim.y, grim.z);
         }
 
-        @Override public PlatformInventory getInventory() { return EMPTY_INVENTORY; }
-        @Override public GrimEntity getVehicle() { return null; }
+        @Override public PlatformInventory getInventory() { return session.inventory; }
+
+        @Override public GrimEntity getVehicle() {
+            GrimPlayer grim = grim(session);
+            if (grim == null || grim.compensatedEntities.self.getRiding() == null) return null;
+            return new Vehicle(this, grim.compensatedEntities.self.getRiding().getUuid());
+        }
 
         @Override public GameMode getGameMode() {
             GrimPlayer grim = grim(session);
@@ -158,6 +170,8 @@ final class RelayPlatform implements PlatformLoader {
 
         @Override public void setGameMode(GameMode mode) {
             logger.warning("Grim asked to set " + getName() + "'s game mode to " + mode + "; the relay can't");
+            sendMessage(Component.text("Grim can't change game modes on Pumpkin yet (/grim spectate is unavailable).",
+                    ac.grim.grimac.shaded.kyori.adventure.text.format.NamedTextColor.RED));
         }
 
         @Override public boolean isExternalPlayer() { return false; }
@@ -173,12 +187,15 @@ final class RelayPlatform implements PlatformLoader {
         @Override public CompletableFuture<Boolean> teleportAsync(Location location) { return CompletableFuture.completedFuture(false); }
         @Override public Object getNative() { return session; }
         @Override public boolean isDead() { return false; }
-        @Override public PlatformWorld getWorld() { return WORLD; }
+        @Override public PlatformWorld getWorld() {
+            ServerWorld world = session.world();
+            return world != null ? world : NO_WORLD;
+        }
 
         @Override public Location getLocation() {
             GrimPlayer grim = grim(session);
-            return grim == null ? new Location(WORLD, 0, 0, 0, 0, 0)
-                    : new Location(WORLD, grim.x, grim.y, grim.z, grim.yaw, grim.pitch);
+            return grim == null ? new Location(getWorld(), 0, 0, 0, 0, 0)
+                    : new Location(getWorld(), grim.x, grim.y, grim.z, grim.yaw, grim.pitch);
         }
 
         @Override public double distanceSquared(double x, double y, double z) {
@@ -188,39 +205,33 @@ final class RelayPlatform implements PlatformLoader {
         }
     }
 
-    /** Until the relay tracks inventories (step 3): empty, which Grim treats as holding nothing. */
-    private static final PlatformInventory EMPTY_INVENTORY = new PlatformInventory() {
-        @Override public ItemStack getItemInHand() { return ItemStack.EMPTY; }
-        @Override public ItemStack getItemInOffHand() { return ItemStack.EMPTY; }
-        @Override public ItemStack getStack(int bukkitSlot, int vanillaSlot) { return ItemStack.EMPTY; }
-        @Override public ItemStack getHelmet() { return ItemStack.EMPTY; }
-        @Override public ItemStack getChestplate() { return ItemStack.EMPTY; }
-        @Override public ItemStack getLeggings() { return ItemStack.EMPTY; }
-        @Override public ItemStack getBoots() { return ItemStack.EMPTY; }
-
-        @Override public ItemStack[] getContents() {
-            ItemStack[] contents = new ItemStack[41];
-            java.util.Arrays.fill(contents, ItemStack.EMPTY);
-            return contents;
+    /** The vehicle a player rides, as Grim tracks it; ejecting dismounts the player on Pumpkin. */
+    private record Vehicle(RelayPlayer rider, UUID id) implements GrimEntity {
+        @Override public UUID getUniqueId() { return id; }
+        @Override public boolean eject() {
+            ((GrimSession) rider.getNative()).dismount();
+            return true;
         }
+        @Override public CompletableFuture<Boolean> teleportAsync(Location location) { return CompletableFuture.completedFuture(false); }
+        @Override public Object getNative() { return id; }
+        @Override public boolean isDead() { return false; }
+        @Override public PlatformWorld getWorld() { return rider.getWorld(); }
+        @Override public Location getLocation() { return rider.getLocation(); }
+        @Override public double distanceSquared(double x, double y, double z) { return rider.distanceSquared(x, y, z); }
+    }
 
-        @Override public String getOpenInventoryKey() { return "CRAFTING"; }
-    };
-
-    /**
-     * One world for everyone until the relay keeps a copy of the blocks Pumpkin sends (step 3). Grim only reads blocks
-     * for its resync, which is off, and its ghost-block mitigation, which is off by default.
-     */
-    private final PlatformWorld WORLD = new PlatformWorld() {
-        private final UUID id = UUID.nameUUIDFromBytes("grim-pumpkin:world".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    /** Before the player's first world: nothing loaded. */
+    private static final PlatformWorld NO_WORLD = new PlatformWorld() {
+        private final UUID id = new UUID(0, 0);
         @Override public boolean isChunkLoaded(int chunkX, int chunkZ) { return false; }
         @Override public WrappedBlockState getBlockAt(int x, int y, int z) {
-            return WrappedBlockState.getByGlobalId(packets.version.toClientVersion(), 0);
+            return WrappedBlockState.getByGlobalId(ac.grim.grimac.shaded.packetevents.PacketEvents.getAPI()
+                    .getServerManager().getVersion().toClientVersion(), 0);
         }
-        @Override public String getName() { return "world"; }
+        @Override public String getName() { return "none"; }
         @Override public UUID getUID() { return id; }
         @Override public PlatformChunk getChunkAt(int chunkX, int chunkZ) { return (x, y, z) -> 0; }
-        @Override public boolean isLoaded() { return true; }
+        @Override public boolean isLoaded() { return false; }
     };
 
     // ---- Scheduling ------------------------------------------------------------------------------------------
@@ -371,13 +382,13 @@ final class RelayPlatform implements PlatformLoader {
             else logger.info(ac.grim.grimac.shaded.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().serialize(message));
         }
         @Override protected boolean hasPermission(Object sender, String permission) {
-            return !(sender instanceof GrimSession s) || permissions.test(s.uuid(), permission);
+            return !(sender instanceof GrimSession s) || permissions.has(s.uuid(), s.name(), permission);
         }
         @Override protected boolean hasPermission(Object sender, String permission, boolean defaultIfUnset) {
-            return !(sender instanceof GrimSession s) || permissions.test(s.uuid(), permission) || defaultIfUnset;
+            return !(sender instanceof GrimSession s) || permissions.has(s.uuid(), s.name(), permission, defaultIfUnset);
         }
         @Override protected void performCommand(Object sender, String command) {
-            logger.warning("Grim asked to run \"" + command + "\"; the relay can't run Pumpkin commands yet");
+            dispatch(wrap(sender), command);
         }
         @Override protected boolean isConsole(Object sender) { return !(sender instanceof GrimSession); }
         @Override protected boolean isPlayer(Object sender) { return sender instanceof GrimSession; }
@@ -385,24 +396,56 @@ final class RelayPlatform implements PlatformLoader {
 
     private final PlatformServer server = new PlatformServer() {
         @Override public String getPlatformImplementationString() { return "Pumpkin (grim-pumpkin relay)"; }
-        @Override public void dispatchCommand(Sender sender, String command) { sender.performCommand(command); }
+        @Override public void dispatchCommand(Sender sender, String command) { dispatch(sender, command); }
         @Override public Sender getConsoleSender() { return senders.wrap(CONSOLE); }
         @Override public void registerOutgoingPluginChannel(String name) {}
         @Override public double getTPS() { return 20; }
     };
 
-    /** Item use lives on the server; until the relay tracks it (step 3), Grim's own tracking stands. */
+    /**
+     * A command Grim runs: its own ({@code /grim ...}) in the relay; {@code kick <player> [reason]} (the usual
+     * punishment) by the relay closing the connection. Pumpkin has no remote console, so anything else is logged and
+     * skipped.
+     */
+    void dispatch(Sender sender, String command) {
+        String line = command.startsWith("/") ? command.substring(1) : command;
+        if (commands.isGrimCommand(line)) {
+            commands.execute(sender, line);
+            return;
+        }
+        String[] words = line.strip().split("\\s+", 3);
+        if (words[0].equalsIgnoreCase("kick") && words.length >= 2) {
+            for (GrimSession session : online.values()) {
+                if (words[1].equalsIgnoreCase(session.name())) {
+                    session.kick(Component.text(words.length == 3 ? words[2] : "Kicked by an operator."));
+                    return;
+                }
+            }
+            return;
+        }
+        logger.warning("Grim asked to run \"" + line + "\" on Pumpkin; the relay can only run /grim and kick");
+    }
+
+    /**
+     * Item use as the server sees it: Grim's packet tracking (a vanilla server agrees with it). Grim resets the
+     * server's item use only as workarounds for older servers' bugs, which Pumpkin (26.3) doesn't have.
+     */
     private final ItemResetHandler itemReset = new ItemResetHandler() {
         @Override public void resetItemUsage(PlatformPlayer player) {}
-        @Override public InteractionHand getItemUsageHand(PlatformPlayer player) { return null; }
-        @Override public boolean isUsingItem(PlatformPlayer player) { return false; }
+
+        @Override public InteractionHand getItemUsageHand(PlatformPlayer player) {
+            GrimPlayer grim = player.getNative() instanceof GrimSession s ? grim(s) : null;
+            return grim != null && grim.packetStateData.isSlowedByUsingItem() ? grim.packetStateData.itemInUseHand : null;
+        }
+
+        @Override public boolean isUsingItem(PlatformPlayer player) { return getItemUsageHand(player) != null; }
     };
 
     @Override public PlatformScheduler getScheduler() { return scheduler; }
     @Override public PlatformPlayerFactory getPlatformPlayerFactory() { return players; }
     @Override public PacketEventsAPI<?> getPacketEvents() { return packets; }
     @Override public ItemResetHandler getItemResetHandler() { return itemReset; }
-    @Override public CommandService getCommandService() { return () -> {}; } // /grim comes in step 3.
+    @Override public CommandService getCommandService() { return commands::register; }
     @Override public SenderFactory<?> getSenderFactory() { return senders; }
     @Override public GrimPlugin getPlugin() { return plugin; }
 
@@ -416,5 +459,5 @@ final class RelayPlatform implements PlatformLoader {
     @Override public PlatformServer getPlatformServer() { return server; }
     @Override public void registerAPIService() { GrimAPIProvider.init(GrimAPI.INSTANCE.getExternalAPI()); }
     @Override public MessagePlaceHolderManager getMessagePlaceHolderManager() { return (player, message) -> message; }
-    @Override public PermissionRegistrationManager getPermissionManager() { return (permission, defaultValue) -> {}; }
+    @Override public PermissionRegistrationManager getPermissionManager() { return permissions::register; }
 }

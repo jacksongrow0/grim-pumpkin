@@ -11,9 +11,8 @@ Player ─► Velocity ─► grim-pumpkin (relay + Grim) ─► Pumpkin (localh
 ```
 
 > **Status: early development.** Players join and play through the relay on Pumpkin 0.2.2 (Minecraft 26.3, protocol
-> 777), and Grim watches them: it tracks each player, round-trips its transactions, and catches packet-level cheats.
-> What it would ask a server for (inventory, blocks, vehicles, permissions) isn't tracked yet, so many checks lack
-> context. Don't use it on a live server.
+> 777) while Grim checks them, sets cheaters back, and alerts Pumpkin's operators; `/grim` works in game. Tested with
+> scripted bots only, not yet with real clients or real cheats under load. Don't rely on it on a live server yet.
 
 Not affiliated with GrimAC or Pumpkin.
 
@@ -24,11 +23,11 @@ Not affiliated with GrimAC or Pumpkin.
 2. **Grim attached** (done): Grim's PacketEvents on the relay's connections; the official GrimAC release jar runs
    unchanged (its Bukkit entrypoint is never started). Tested live: bots that play normally raise no flags and answer
    Grim's transactions; a bot sending an impossible pitch is flagged (BadPacketsD) and its packet never reaches Pumpkin.
-   Until step 3, nobody has Grim's permissions (no in-game alerts; flags are logged) and block resyncs are off.
-3. **Platform services**: what Grim asks a server for, tracked from packets: game mode, inventory, position, and a copy
-   of the blocks Pumpkin sent (for Grim's ghost-block resyncs). `/grim` commands and alerts.
-4. **Pumpkin specifics**: Pumpkin kicks a player who confirms a teleport it didn't send ("Wrong teleport id"), so the
-   relay drops confirmations of Grim's setbacks.
+3. **Platform services** (done): what Grim asks a server for, from what Pumpkin sends: a copy of Pumpkin's blocks
+   (Grim's block resyncs are back on), the server's view of each inventory, item use, vehicles. Permissions from
+   Pumpkin's operators and `permissions.yml`; `/grim` commands, tab completion and alerts, answered by the relay.
+4. **Pumpkin specifics** (done for setbacks): Pumpkin kicks a player who confirms a teleport it didn't send ("Send
+   Teleport confirm, but we did not teleport"), so the relay shows Grim the confirmation of its setback and drops it.
 5. **Tests and load**: legit bots raise no flags, cheating bots are caught; CPU per player.
 6. Optionally, a companion Pumpkin plugin (permissions, command suggestions).
 
@@ -41,9 +40,23 @@ Needs Java 25.
 build/install/grim-pumpkin/bin/grim-pumpkin --bind 0.0.0.0:25565 --backend 127.0.0.1:25566
 ```
 
-Grim keeps its config and database in `./grim` (`--grim-folder <dir>` to move it; `--no-grim` relays without it). The
+Grim keeps its config, database and `permissions.yml` in `./grim` (`--grim-folder <dir>` to move it; `--no-grim`
+relays without Grim). Pass `--pumpkin-folder <Pumpkin's working folder>` so Pumpkin's operators (`data/ops.json`) get
+Grim's staff permissions: alerts, `/grim`. Other players can be given Grim permissions in `permissions.yml`. The
 launcher passes `-DGrimPlatformOverride=fabric`, which Grim reads at startup; if you start the jar yourself, pass it
 too (or set `GRIMPLATFORMOVERRIDE=fabric`).
+
+### What works differently from a Bukkit server
+
+The relay sees packets, not Pumpkin's internals, so:
+
+- **Punishment commands**: Pumpkin has no remote console. The relay runs `/grim ...` and `kick <player> [reason]`
+  itself; any other command in Grim's punishments is logged and skipped.
+- **Permissions**: Pumpkin's operators and `permissions.yml` only; permission plugins inside Pumpkin aren't visible.
+- **`/grim spectate`**: needs a game mode change and teleports on the server, which the relay can't make.
+- **Inventory**: Grim's own inventory model is used whenever it is active. When it isn't (a menu Grim doesn't simulate),
+  Grim gets the relay's copy of what Pumpkin last sent; when Grim asks the server to resend the inventory, the relay
+  has Pumpkin do it.
 
 - In Velocity's `velocity.toml`, point the server entry at the relay's `--bind` address.
 - In Pumpkin's `pumpkin.toml`, move the Java listener to the `--backend` address and keep Velocity forwarding on:

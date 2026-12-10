@@ -1,6 +1,15 @@
 package io.github.jacksongrow0.grimpumpkin.grim;
 
+import ac.grim.grimac.GrimAPI;
+import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.shaded.kyori.adventure.text.Component;
+import ac.grim.grimac.shaded.packetevents.protocol.item.ItemStack;
+import ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketType;
+import ac.grim.grimac.shaded.packetevents.protocol.player.GameMode;
+import ac.grim.grimac.shaded.packetevents.protocol.world.chunk.BaseChunk;
+import ac.grim.grimac.shaded.packetevents.wrapper.play.client.WrapperPlayClientPlayerInput;
+import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerWindowItems;
+import io.github.jacksongrow0.grimpumpkin.protocol.Wire;
 import ac.grim.grimac.shaded.packetevents.PacketEvents;
 import ac.grim.grimac.shaded.packetevents.event.PacketSendEvent;
 import ac.grim.grimac.shaded.packetevents.event.UserConnectEvent;
@@ -15,7 +24,11 @@ import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerD
 import io.github.jacksongrow0.grimpumpkin.relay.Session;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -33,6 +46,16 @@ final class GrimSession {
     final User user;
     // Set once the player finished configuration the first time (a Bukkit join): the native player from then on.
     private volatile boolean joined;
+
+    /** The player's inventory as Pumpkin has it (see {@link ServerInventory}). */
+    final ServerInventory inventory = new ServerInventory(this);
+    // The world the player is in, and the columns they have loaded in it (event loop only).
+    private volatile ServerWorld world;
+    private final Set<Long> chunks = new HashSet<>();
+    // Teleports Grim sent (its setbacks), by id: Pumpkin didn't send them, so it must not see their confirmations.
+    private final Set<Integer> grimTeleports = ConcurrentHashMap.newKeySet();
+    // The player's last movement input (Player Input flags), to restore after the relay dismounts them.
+    private volatile WrapperPlayClientPlayerInput lastInput;
 
     GrimSession(Session session) {
         this.session = session;
@@ -55,6 +78,92 @@ final class GrimSession {
 
     boolean joined() {
         return joined;
+    }
+
+    /** Grim's state for this player, once it is checking them. */
+    GrimPlayer grimPlayer() {
+        return GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(user);
+    }
+
+    // ---- The server's world, as the relay saw it -----------------------------------------------------------------
+
+    ServerWorld world() {
+        return world;
+    }
+
+    /** The player is now in {@code next} (join or respawn into another world): the old world's columns are dropped. */
+    void enterWorld(ServerWorld next) {
+        releaseChunks();
+        world = next;
+    }
+
+    void chunkLoaded(int chunkX, int chunkZ, BaseChunk[] sections) {
+        ServerWorld world = this.world;
+        if (world == null) return;
+        world.load(chunkX, chunkZ, sections, chunks.add(key(chunkX, chunkZ)));
+    }
+
+    void chunkUnloaded(int chunkX, int chunkZ) {
+        ServerWorld world = this.world;
+        if (world != null && chunks.remove(key(chunkX, chunkZ))) world.release(chunkX, chunkZ);
+    }
+
+    private void releaseChunks() {
+        ServerWorld world = this.world;
+        if (world != null) {
+            for (long key : chunks) world.release((int) (key >> 32), (int) key);
+        }
+        chunks.clear();
+    }
+
+    private static long key(int chunkX, int chunkZ) {
+        return ((long) chunkX << 32) | (chunkZ & 0xFFFFFFFFL);
+    }
+
+    // ---- Server actions the relay takes as the player -------------------------------------------------------------
+
+    void input(WrapperPlayClientPlayerInput input) {
+        lastInput = input;
+    }
+
+    /**
+     * Gets the player off their vehicle on Pumpkin, as Bukkit's eject: a sneak press (Pumpkin dismounts on it), then
+     * the player's own input again. Grim doesn't see either.
+     */
+    void dismount() {
+        WrapperPlayClientPlayerInput last = lastInput;
+        user.receivePacketSilently(new WrapperPlayClientPlayerInput(false, false, false, false, false, true, false));
+        user.receivePacketSilently(last != null
+                ? new WrapperPlayClientPlayerInput(last.isForward(), last.isBackward(), last.isLeft(), last.isRight(),
+                        last.isJump(), last.isShift(), last.isSprint())
+                : new WrapperPlayClientPlayerInput(false, false, false, false, false, false, false));
+    }
+
+    /**
+     * Has Pumpkin resend the whole open inventory, as Bukkit's updateInventory: a click Pumpkin treats as a no-op
+     * outside creative (a middle click on slot 0), sent with a revision it can't match, which makes it resend
+     * everything. In creative, where a middle click copies an item, the relay sends its own copy of the inventory.
+     */
+    void requestInventory() {
+        GrimPlayer grim = grimPlayer();
+        if (grim != null && grim.gamemode == GameMode.CREATIVE) {
+            if (inventory.containerId() == 0) {
+                ItemStack[] contents = new ItemStack[46];
+                for (int i = 0; i < contents.length; i++) contents[i] = inventory.getStack(-1, i);
+                user.sendPacket(new WrapperPlayServerWindowItems(0, inventory.stateId(), List.of(contents), ItemStack.EMPTY));
+            }
+            return;
+        }
+        ByteBuf click = session.client().alloc().buffer();
+        Wire.writeVarInt(click, PacketType.Play.Client.CLICK_WINDOW.getId(user.getClientVersion()));
+        Wire.writeVarInt(click, inventory.containerId());
+        Wire.writeVarInt(click, inventory.stateId() + 1_000_000); // A revision Pumpkin can't have.
+        click.writeShort(0); // Slot 0: the crafting result, or a container's first slot.
+        click.writeByte(2); // Middle button.
+        Wire.writeVarInt(click, 3); // Clone.
+        Wire.writeVarInt(click, 0); // No slots changed.
+        click.writeBoolean(false); // Nothing on the cursor.
+        receiveFromGrim(click, false);
     }
 
     boolean online() {
@@ -81,6 +190,7 @@ final class GrimSession {
     }
 
     void closed() {
+        releaseChunks();
         PacketEventsImplHelper.handleDisconnection(channel, user.getUUID());
     }
 
@@ -118,6 +228,7 @@ final class GrimSession {
             session.eventLoop().execute(() -> writeFromGrim(buffer, withEvents));
             return;
         }
+        noteTeleport(buffer);
         try {
             if (withEvents) {
                 PacketSendEvent post = PacketEventsImplHelper.handleClientBoundPacket(channel, user, player(), buffer, true);
@@ -140,6 +251,38 @@ final class GrimSession {
 
     private static void runAfterSend(PacketSendEvent event) {
         if (event != null && event.hasTasksAfterSend()) event.getTasksAfterSend().forEach(Runnable::run);
+    }
+
+    /** Remembers the id of a teleport Grim sends (Synchronize Player Position: packet id, then the teleport id). */
+    private void noteTeleport(ByteBuf packet) {
+        int at = packet.readerIndex();
+        try {
+            if (Wire.readVarInt(packet) == PacketType.Play.Server.PLAYER_POSITION_AND_LOOK.getId(user.getClientVersion())) {
+                grimTeleports.add(Wire.readVarInt(packet));
+            }
+        } catch (IndexOutOfBoundsException | io.netty.handler.codec.CorruptedFrameException ignored) {
+            // Not a whole teleport; nothing to remember.
+        } finally {
+            packet.readerIndex(at);
+        }
+    }
+
+    /**
+     * Whether {@code packet} (a serverbound Confirm Teleportation, from its packet id) confirms one of Grim's
+     * teleports. Pumpkin would kick the player for it ("Send Teleport confirm, but we did not teleport"), so the
+     * relay lets Grim see it and drops it.
+     */
+    boolean confirmsGrimTeleport(ByteBuf packet) {
+        if (grimTeleports.isEmpty()) return false;
+        int at = packet.readerIndex();
+        try {
+            Wire.readVarInt(packet);
+            return grimTeleports.remove(Wire.readVarInt(packet));
+        } catch (IndexOutOfBoundsException | io.netty.handler.codec.CorruptedFrameException malformed) {
+            return false; // Pumpkin can judge it.
+        } finally {
+            packet.readerIndex(at);
+        }
     }
 
     /** A packet Grim injects as if the player had sent it. Takes ownership of {@code buffer}. */

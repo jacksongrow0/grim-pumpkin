@@ -4,6 +4,7 @@ import ac.grim.grimac.GrimAPI;
 import ac.grim.grimac.manager.init.start.AbstractTickEndEvent;
 import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.shaded.packetevents.PacketEvents;
+import ac.grim.grimac.shaded.packetevents.event.PacketListenerPriority;
 import ac.grim.grimac.shaded.packetevents.manager.server.ServerVersion;
 import io.github.jacksongrow0.grimpumpkin.protocol.Direction;
 import io.github.jacksongrow0.grimpumpkin.protocol.PacketIds;
@@ -18,8 +19,6 @@ import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.UUID;
-import java.util.function.BiPredicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -35,20 +34,23 @@ public final class GrimPumpkin implements PacketTap {
 
     private final RelayPacketEvents packets;
     private final RelayPlatform platform;
+    private final int teleportConfirm;
 
     private GrimPumpkin(RelayPacketEvents packets, RelayPlatform platform) {
         this.packets = packets;
         this.platform = platform;
+        this.teleportConfirm = ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketType.Play.Client.TELEPORT_CONFIRM
+                .getId(packets.version.toClientVersion());
     }
 
     /**
-     * Loads and starts Grim. Its files (config.yml and the rest) live in {@code dataFolder}; a missing config.yml is
-     * written from Grim's own, with the settings the relay needs (see {@link #writeConfig}).
+     * Loads and starts Grim. Its files (config.yml, permissions.yml and the rest) live in {@code dataFolder}; a missing
+     * config.yml is written from Grim's own (see {@link #writeConfig}).
      *
      * @param serverProtocol the Minecraft protocol Pumpkin speaks (777: 26.3)
-     * @param permissions    (player, permission) -> granted, e.g. for Grim's alerts; the relay can't see Pumpkin's
+     * @param pumpkinFolder  Pumpkin's working folder, for its operators (data/ops.json); null if unknown
      */
-    public static synchronized GrimPumpkin install(Path dataFolder, int serverProtocol, BiPredicate<UUID, String> permissions) {
+    public static synchronized GrimPumpkin install(Path dataFolder, int serverProtocol, Path pumpkinFolder) {
         if (installed != null) return installed;
         requireStartupFlags();
         ServerVersion version = ServerVersion.getById(serverProtocol);
@@ -57,10 +59,14 @@ public final class GrimPumpkin implements PacketTap {
         }
         writeConfig(dataFolder);
         RelayPacketEvents packets = new RelayPacketEvents(version);
-        RelayPlatform platform = new RelayPlatform(packets, LOG, dataFolder.toFile(), permissions);
+        RelayPlatform platform = new RelayPlatform(packets, LOG, dataFolder.toFile(), new Permissions(dataFolder, pumpkinFolder));
         GrimPumpkin grim = new GrimPumpkin(packets, platform);
         PacketEvents.setAPI(packets);
         GrimAPI.INSTANCE.load(platform, grim.new TickEnd());
+        var events = packets.getEventManager();
+        events.registerListener(platform.commands, PacketListenerPriority.NORMAL);
+        // Last, so it sees packets as they go through, after Grim's own listeners.
+        events.registerListener(new ServerTracker(version.toClientVersion()), PacketListenerPriority.MONITOR);
         GrimAPI.INSTANCE.start();
         installed = grim;
         return grim;
@@ -90,14 +96,8 @@ public final class GrimPumpkin implements PacketTap {
     }
 
     /**
-     * Writes config.yml from Grim's English default if there is none, with the relay's overrides:
-     * <ul>
-     *   <li>{@code disable-default-resync-handler: true}: Grim's block resync re-sends blocks from the server's world,
-     *       which the relay can't read yet; it would send air.</li>
-     *   <li>{@code check-for-updates: false}: grim-pumpkin pins the Grim release it was tested with.</li>
-     * </ul>
-     * An existing config.yml is the owner's and is left alone, except that the resync stays off regardless (see
-     * {@link #tap}).
+     * Writes config.yml from Grim's English default if there is none, with {@code check-for-updates: false}:
+     * grim-pumpkin pins the Grim release it was tested with. An existing config.yml is the owner's and is left alone.
      */
     static void writeConfig(Path dataFolder) {
         Path config = dataFolder.resolve("config.yml");
@@ -105,7 +105,6 @@ public final class GrimPumpkin implements PacketTap {
         try (InputStream in = GrimAPI.class.getClassLoader().getResourceAsStream("config/en.yml")) {
             if (in == null) throw new IllegalStateException("Grim's config/en.yml is missing from its jar");
             String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-            text = replaceSetting(text, "disable-default-resync-handler", "true");
             text = replaceSetting(text, "check-for-updates", "false");
             Files.createDirectories(dataFolder);
             Files.writeString(config, text);
@@ -124,6 +123,10 @@ public final class GrimPumpkin implements PacketTap {
 
     // ---- The tap ----------------------------------------------------------------------------------------------
 
+    RelayPlatform platform() {
+        return platform;
+    }
+
     /** The tap to give {@link io.github.jacksongrow0.grimpumpkin.relay.Relay#start}. */
     public PacketTap tap() {
         return this;
@@ -141,7 +144,9 @@ public final class GrimPumpkin implements PacketTap {
         if (!(session.attachment() instanceof GrimSession grim)) return true;
         try {
             if (direction == Direction.SERVERBOUND) {
+                boolean grimTeleport = state == ProtocolState.PLAY && id == teleportConfirm && grim.confirmsGrimTeleport(packet);
                 grim.received(packet);
+                if (grimTeleport) return false; // Grim's setback, confirmed: Grim has seen it; Pumpkin mustn't.
                 // The first finished configuration is the player joining, as Bukkit's join event.
                 if (state == ProtocolState.CONFIGURATION && id == PacketIds.CONFIGURATION_FINISH_ACK && !grim.joined()) {
                     session.afterForward(() -> join(grim));
@@ -159,9 +164,6 @@ public final class GrimPumpkin implements PacketTap {
     private void join(GrimSession grim) {
         platform.joined(grim);
         grim.join();
-        GrimPlayer player = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(grim.user);
-        // The relay can't read the world's blocks yet, so Grim must never resync them, whatever the config says.
-        if (player != null) player.setResyncHandler(ac.grim.grimac.manager.player.handlers.NoOpResyncHandler.INSTANCE);
     }
 
     @Override
