@@ -61,6 +61,10 @@ The relay sees packets, not Pumpkin's internals, so:
   itself; any other command in Grim's punishments is logged and skipped.
 - **Permissions**: Pumpkin's operators and `permissions.yml` only; permission plugins inside Pumpkin aren't visible.
 - **`/grim spectate`**: needs a game mode change and teleports on the server, which the relay can't make.
+- **ViaVersion on the proxy**: Grim normally kicks players a ViaVersion proxy reports, unless it knows it's behind a
+  proxy, which only its Bukkit side can tell. The launcher turns that kick off (`-DGrimKickOnViaProxy=false`). Players
+  on the server's own Minecraft version are checked as usual. Players on another version, translated by ViaVersion,
+  aren't checked: Grim would simulate them as the server's version and flag them for physics their client doesn't have.
 - **Inventory**: Grim's own inventory model is used whenever it is active. When it isn't (a menu Grim doesn't simulate),
   Grim gets the relay's copy of what Pumpkin last sent; when Grim asks the server to resend the inventory, the relay
   has Pumpkin do it.

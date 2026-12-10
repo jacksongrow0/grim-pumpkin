@@ -272,6 +272,24 @@ final class GrimSession {
      * teleports. Pumpkin would kick the player for it ("Send Teleport confirm, but we did not teleport"), so the
      * relay lets Grim see it and drops it.
      */
+    private static final java.util.regex.Pattern VIA_VERSION = java.util.regex.Pattern.compile("\"version\"\\s*:\\s*(-?\\d+)");
+
+    /** The client's real protocol from a ViaVersion proxy's "vv:proxy_details" plugin message (JSON), if it is one. */
+    static java.util.OptionalInt viaProxyClientVersion(ByteBuf packet) {
+        int at = packet.readerIndex();
+        try {
+            Wire.readVarInt(packet);
+            if (!"vv:proxy_details".equals(Wire.readString(packet, 32767))) return java.util.OptionalInt.empty();
+            String json = packet.toString(packet.readerIndex(), packet.readableBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            var match = VIA_VERSION.matcher(json);
+            return match.find() ? java.util.OptionalInt.of(Integer.parseInt(match.group(1))) : java.util.OptionalInt.empty();
+        } catch (RuntimeException malformed) {
+            return java.util.OptionalInt.empty();
+        } finally {
+            packet.readerIndex(at);
+        }
+    }
+
     boolean confirmsGrimTeleport(ByteBuf packet) {
         if (grimTeleports.isEmpty()) return false;
         int at = packet.readerIndex();

@@ -213,6 +213,14 @@ public final class TestPlayer implements AutoCloseable {
     }
 
     /** Runs a command, as typed after the slash (an unsigned command: no signed arguments). */
+    /** A plugin message on {@code channel}, as a proxy's plugin would send for the player. */
+    public void pluginMessage(String channel, byte[] data) throws IOException {
+        ByteBuf body = Conn.buf();
+        Wire.writeString(body, channel);
+        body.writeBytes(data);
+        conn.send(id(PacketType.Play.Client.PLUGIN_MESSAGE), body);
+    }
+
     public void command(String line) throws IOException {
         ByteBuf body = Conn.buf();
         Wire.writeString(body, line);

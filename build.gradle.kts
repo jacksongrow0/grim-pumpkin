@@ -54,7 +54,9 @@ dependencies {
 }
 
 // Grim reads GrimPlatformOverride from the JVM command line when its classes load (see GrimPumpkin).
-val jvmFlags = listOf("-DGrimPlatformOverride=fabric", "--enable-native-access=ALL-UNNAMED")
+// GrimKickOnViaProxy=false: Grim kicks players a ViaVersion proxy reports unless it knows it is behind a proxy, which only
+// its Bukkit side can tell. The relay is always behind one; it exempts players ViaVersion translates instead.
+val jvmFlags = listOf("-DGrimPlatformOverride=fabric", "-DGrimKickOnViaProxy=false", "--enable-native-access=ALL-UNNAMED")
 
 application {
     mainClass = "io.github.jacksongrow0.grimpumpkin.Main"
