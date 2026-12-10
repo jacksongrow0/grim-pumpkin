@@ -7,14 +7,22 @@ import io.netty.buffer.ByteBuf;
 /**
  * Sees every packet the relay forwards, in order, on the session's event loop. This is where Grim attaches.
  */
-@FunctionalInterface
 public interface PacketTap {
     /** Forwards everything untouched. */
     PacketTap NONE = (session, direction, state, id, packet) -> true;
 
     /**
-     * @param packet the whole packet, id first; read it through a slice or {@code duplicate()}, never consume it
-     * @return whether to forward the packet; false drops it
+     * A packet on its way through. The tap may rewrite {@code packet} in place (it is a buffer of its own, id first,
+     * and can grow); a packet left with nothing readable is dropped, as is one the tap returns false for.
+     *
+     * @param id the packet's id as it arrived, before any rewrite
+     * @return whether to forward the packet
      */
     boolean packet(Session session, Direction direction, ProtocolState state, int id, ByteBuf packet);
+
+    /** A proxy connection was accepted; called on its event loop before any packet. */
+    default void opened(Session session) {}
+
+    /** Both sides are closed; called once, on the session's event loop. */
+    default void closed(Session session) {}
 }

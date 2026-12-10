@@ -1,26 +1,36 @@
 package io.github.jacksongrow0.grimpumpkin;
 
+import io.github.jacksongrow0.grimpumpkin.grim.GrimPumpkin;
 import io.github.jacksongrow0.grimpumpkin.relay.PacketTap;
 import io.github.jacksongrow0.grimpumpkin.relay.Relay;
 import java.net.InetSocketAddress;
+import java.nio.file.Path;
 import java.util.logging.Logger;
 
 /**
- * Runs the relay on its own: {@code grim-pumpkin --bind 0.0.0.0:25565 --backend 127.0.0.1:25566}. Point the proxy's
- * server entry at the bind address and Pumpkin's Java listener at the backend address.
+ * Runs the relay with Grim: {@code grim-pumpkin --bind 0.0.0.0:25565 --backend 127.0.0.1:25566}. Point the proxy's
+ * server entry at the bind address and Pumpkin's Java listener at the backend address. Grim keeps its files in
+ * {@code --grim-folder} (default {@code ./grim}); {@code --no-grim} relays without it.
  */
 public final class Main {
     private static final Logger LOG = Logger.getLogger(Main.class.getName());
+
+    /** The protocol Pumpkin 0.2.2 speaks: Minecraft 26.3. */
+    static final int PUMPKIN_PROTOCOL = 777;
 
     private Main() {}
 
     public static void main(String[] args) throws Exception {
         String bind = null;
         String backend = null;
+        String grimFolder = "grim";
+        boolean grim = true;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--bind" -> bind = value(args, ++i);
                 case "--backend" -> backend = value(args, ++i);
+                case "--grim-folder" -> grimFolder = value(args, ++i);
+                case "--no-grim" -> grim = false;
                 case "--help", "-h" -> {
                     usage();
                     return;
@@ -35,9 +45,17 @@ public final class Main {
             usage();
             System.exit(2);
         }
-        Relay relay = Relay.start(address(bind), address(backend), PacketTap.NONE, 0);
-        LOG.info("Relaying " + bind + " -> " + backend);
-        Runtime.getRuntime().addShutdownHook(new Thread(relay::close, "grim-pumpkin-shutdown"));
+        PacketTap tap = PacketTap.NONE;
+        if (grim) {
+            // Pumpkin's permissions aren't visible to the relay yet: nobody gets Grim's staff permissions.
+            tap = GrimPumpkin.install(Path.of(grimFolder), PUMPKIN_PROTOCOL, (player, permission) -> false).tap();
+        }
+        Relay relay = Relay.start(address(bind), address(backend), tap, 0);
+        LOG.info("Relaying " + bind + " -> " + backend + (grim ? " with Grim" : " without Grim"));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            relay.close();
+            GrimPumpkin.stop();
+        }, "grim-pumpkin-shutdown"));
         Thread.currentThread().join();
     }
 
@@ -59,6 +77,6 @@ public final class Main {
     }
 
     private static void usage() {
-        System.err.println("Usage: grim-pumpkin --bind <host:port> --backend <host:port>");
+        System.err.println("Usage: grim-pumpkin --bind <host:port> --backend <host:port> [--grim-folder <dir>] [--no-grim]");
     }
 }

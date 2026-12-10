@@ -81,6 +81,7 @@ public final class Relay implements AutoCloseable {
     private void accept(SocketChannel client) {
         var clientCompression = new CompressionCodec();
         var session = new Session(client, clientCompression, tap);
+        tap.opened(session);
         client.pipeline()
                 .addLast("frames", new FrameCodec())
                 .addLast("compression", clientCompression)
@@ -157,7 +158,7 @@ public final class Relay implements AutoCloseable {
 
         @Override
         public void channelInactive(ChannelHandlerContext ctx) {
-            session.close();
+            session.channelClosed();
         }
 
         @Override

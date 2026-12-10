@@ -39,14 +39,15 @@ public final class CompressionCodec extends MessageToMessageCodec<ByteBuf, ByteB
         }
         int size = Wire.readVarInt(frame);
         if (size == 0) {
-            out.add(frame.retain());
+            // Copied rather than passed on with its reader index past the length: a listener may rewrite it whole.
+            out.add(ctx.alloc().buffer(frame.readableBytes()).writeBytes(frame));
             return;
         }
         if (size > MAX_UNCOMPRESSED) throw new CorruptedFrameException("Compressed packet claims " + size + " bytes");
         byte[] input = new byte[frame.readableBytes()];
         frame.readBytes(input);
         inflater.setInput(input);
-        ByteBuf packet = ctx.alloc().heapBuffer(size, size);
+        ByteBuf packet = ctx.alloc().heapBuffer(size);
         try {
             int n = inflater.inflate(packet.array(), packet.arrayOffset(), size);
             if (n != size || !inflater.finished()) {

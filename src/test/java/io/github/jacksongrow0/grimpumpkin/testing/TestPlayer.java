@@ -140,6 +140,17 @@ public final class TestPlayer implements AutoCloseable {
         }
     }
 
+    /**
+     * Turns the head (a rotation-only movement packet). Any pitch goes out as given, including ones a vanilla client
+     * can't send (beyond ±90). Safe to call while {@link #play} runs on another thread.
+     */
+    public void look(float yaw, float pitch) throws IOException {
+        ByteBuf rotation = Conn.buf();
+        rotation.writeFloat(yaw).writeFloat(pitch);
+        rotation.writeByte(0); // Not on the ground, no horizontal collision.
+        conn.send(id(PacketType.Play.Client.PLAYER_ROTATION), rotation);
+    }
+
     /** Plays for {@code millis}: answers the server until then, or until it disconnects the player. */
     public void play(long millis) throws IOException {
         long end = System.currentTimeMillis() + millis;

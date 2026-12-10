@@ -9,7 +9,11 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.EventLoop;
 import io.netty.handler.codec.CorruptedFrameException;
+import io.netty.util.AttributeKey;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -18,10 +22,11 @@ import java.util.logging.Logger;
  * event loop, so packets are seen and forwarded strictly in order and nothing here needs a lock.
  *
  * <p>The relay follows the protocol state from the packets it forwards and mirrors Pumpkin's compression on both
- * links. It never changes a packet; a {@link PacketTap} may drop one.
+ * links. A {@link PacketTap} sees every packet and may rewrite or drop it, and may write packets of its own.
  */
 public final class Session {
     private static final Logger LOG = Logger.getLogger(Session.class.getName());
+    private static final AttributeKey<Session> KEY = AttributeKey.valueOf("grim-pumpkin:session");
 
     private final Channel client;
     private final CompressionCodec clientCompression;
@@ -36,11 +41,22 @@ public final class Session {
     private int protocol = -1;
     private PacketIds ids;
     private boolean closing;
+    private boolean closedNotified;
+    // Work a tap asked to run once the packet it is looking at has been forwarded.
+    private final List<Runnable> afterForward = new ArrayList<>();
+    // Whatever the tap keeps per session (Grim's user).
+    private volatile Object attachment;
 
     Session(Channel client, CompressionCodec clientCompression, PacketTap tap) {
         this.client = client;
         this.clientCompression = clientCompression;
         this.tap = tap;
+        client.attr(KEY).set(this);
+    }
+
+    /** The session a proxy-side channel belongs to, or null. */
+    public static Session of(Channel client) {
+        return client.attr(KEY).get();
     }
 
     void connected(Channel server, CompressionCodec serverCompression) {
@@ -56,6 +72,10 @@ public final class Session {
         return server;
     }
 
+    public EventLoop eventLoop() {
+        return client.eventLoop();
+    }
+
     /** The protocol version from the handshake, or -1 before it. */
     public int protocol() {
         return protocol;
@@ -65,14 +85,50 @@ public final class Session {
         return direction == Direction.SERVERBOUND ? serverbound : clientbound;
     }
 
+    public Object attachment() {
+        return attachment;
+    }
+
+    public void attachment(Object attachment) {
+        this.attachment = attachment;
+    }
+
+    /** While a tap handles a packet: runs {@code task} right after that packet is forwarded (or dropped). */
+    public void afterForward(Runnable task) {
+        afterForward.add(task);
+    }
+
+    /**
+     * Writes a packet (id first) to the proxy, past the tap, as if Pumpkin had sent it. Takes ownership of
+     * {@code packet}. Call on the event loop.
+     */
+    public void sendToClient(ByteBuf packet, boolean flush) {
+        write(client, packet, flush);
+    }
+
+    /** Writes a packet (id first) to Pumpkin, past the tap, as if the player had sent it. Takes ownership. */
+    public void sendToServer(ByteBuf packet, boolean flush) {
+        write(server, packet, flush);
+    }
+
+    private static void write(Channel channel, ByteBuf packet, boolean flush) {
+        if (channel == null || !channel.isActive()) {
+            packet.release();
+            return;
+        }
+        if (flush) channel.writeAndFlush(packet, channel.voidPromise());
+        else channel.write(packet, channel.voidPromise());
+    }
+
     /** A packet from the proxy, on its way to Pumpkin. Takes ownership of {@code packet}. */
     void fromClient(ByteBuf packet) {
         try {
             int id = peekId(packet);
             ProtocolState state = serverbound;
-            boolean forward = tap.packet(this, Direction.SERVERBOUND, state, id, packet);
             observeServerbound(state, id, packet);
-            if (forward && server.isActive()) server.write(packet.retain(), server.voidPromise());
+            boolean forward = tap.packet(this, Direction.SERVERBOUND, state, id, packet);
+            if (forward && packet.isReadable() && server.isActive()) server.write(packet.retain(), server.voidPromise());
+            runAfterForward();
         } finally {
             packet.release();
         }
@@ -83,23 +139,39 @@ public final class Session {
         try {
             int id = peekId(packet);
             ProtocolState state = clientbound;
-            boolean forward = tap.packet(this, Direction.CLIENTBOUND, state, id, packet);
             if (state == ProtocolState.LOGIN && id == PacketIds.LOGIN_SET_COMPRESSION) {
                 // Pumpkin compresses from its next packet on and expects the same of us; the proxy does once it has
-                // read this one, which goes out uncompressed.
+                // read this one, which goes out uncompressed. It is never the tap's to drop.
                 int threshold = Wire.readVarInt(packet.duplicate().skipBytes(1));
+                tap.packet(this, Direction.CLIENTBOUND, state, id, packet.duplicate());
                 serverCompression.threshold(threshold);
                 if (client.isActive()) client.write(packet.retain(), client.voidPromise());
                 clientCompression.threshold(threshold);
+                runAfterForward();
                 return;
             }
             if (state == ProtocolState.PLAY && ids != null && id == ids.playStartConfiguration()) {
                 // The server stops sending play packets here and waits for the client's acknowledgement.
                 clientbound = ProtocolState.CONFIGURATION;
             }
-            if (forward && client.isActive()) client.write(packet.retain(), client.voidPromise());
+            boolean forward = tap.packet(this, Direction.CLIENTBOUND, state, id, packet);
+            if (forward && packet.isReadable() && client.isActive()) client.write(packet.retain(), client.voidPromise());
+            runAfterForward();
         } finally {
             packet.release();
+        }
+    }
+
+    private void runAfterForward() {
+        if (afterForward.isEmpty()) return;
+        List<Runnable> tasks = List.copyOf(afterForward);
+        afterForward.clear();
+        for (Runnable task : tasks) {
+            try {
+                task.run();
+            } catch (RuntimeException e) {
+                LOG.log(Level.SEVERE, "A packet tap's follow-up task failed", e);
+            }
         }
     }
 
@@ -149,12 +221,36 @@ public final class Session {
         client.flush();
     }
 
-    /** Closes both sides once what's queued has been written. */
-    void close() {
-        if (closing) return;
-        closing = true;
-        flushAndClose(client);
-        if (server != null) flushAndClose(server);
+    /** Closes both sides once what's queued has been written. Safe from any thread. */
+    public void close() {
+        if (!eventLoop().inEventLoop()) {
+            eventLoop().execute(this::close);
+            return;
+        }
+        if (!closing) {
+            closing = true;
+            flushAndClose(client);
+            if (server != null) flushAndClose(server);
+        }
+        notifyClosedWhenDone();
+    }
+
+    // The tap hears about the close once both channels are down, exactly once.
+    private void notifyClosedWhenDone() {
+        if (closedNotified) return;
+        boolean clientDown = !client.isOpen();
+        boolean serverDown = server == null || !server.isOpen();
+        if (!clientDown || !serverDown) return;
+        closedNotified = true;
+        try {
+            tap.closed(this);
+        } catch (RuntimeException e) {
+            LOG.log(Level.SEVERE, "A packet tap failed on close", e);
+        }
+    }
+
+    void channelClosed() {
+        close();
     }
 
     void failed(String side, Throwable cause) {

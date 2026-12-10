@@ -42,18 +42,28 @@ dependencies {
     // The Netty Grim's PacketEvents expects on the classpath (it doesn't shade one).
     implementation("io.netty:netty-all:4.1.118.Final")
     implementation(files(grimJar).builtBy(downloadGrim))
+    // What a Bukkit server provides and Grim's jar leaves out.
+    implementation("com.google.code.gson:gson:2.14.0")
+    implementation("com.google.guava:guava:33.4.0-jre")
+    implementation("org.yaml:snakeyaml:2.5")
+    runtimeOnly("org.xerial:sqlite-jdbc:3.50.3.0") // Grim's default history datastore.
 
     testImplementation(platform("org.junit:junit-bom:5.13.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
+// Grim reads GrimPlatformOverride from the JVM command line when its classes load (see GrimPumpkin).
+val jvmFlags = listOf("-DGrimPlatformOverride=fabric", "--enable-native-access=ALL-UNNAMED")
+
 application {
     mainClass = "io.github.jacksongrow0.grimpumpkin.Main"
+    applicationDefaultJvmArgs = jvmFlags
 }
 
 tasks.test {
     useJUnitPlatform()
+    jvmArgs(jvmFlags)
     // The live test starts a real Pumpkin server when PUMPKIN_BIN points at one; otherwise it is skipped.
     environment("PUMPKIN_BIN", System.getenv("PUMPKIN_BIN") ?: "")
     testLogging { events("passed", "skipped", "failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
