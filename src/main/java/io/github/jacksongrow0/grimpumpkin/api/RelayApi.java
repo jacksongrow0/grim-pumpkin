@@ -56,5 +56,11 @@ public interface RelayApi {
      */
     CompletableFuture<Boolean> promote(UUID player);
 
+    /**
+     * As {@link #promote(UUID)}, placing the player at x y z rather than where they are: a setback for a player
+     * caught cheating (Pumpkin, which doesn't check movement, then sees their next move from there).
+     */
+    CompletableFuture<Boolean> promote(UUID player, double x, double y, double z);
+
     boolean checked(UUID player);
 }

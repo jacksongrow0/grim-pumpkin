@@ -263,8 +263,15 @@ public final class GrimPumpkin implements PacketTap {
      * not to check them.
      */
     public java.util.concurrent.CompletableFuture<Boolean> promote(java.util.UUID player) {
-        return platform.online().stream().filter(s -> player.equals(s.uuid())).findFirst()
-                .map(GrimSession::attach)
+        return promote(player, null);
+    }
+
+    /**
+     * As {@link #promote(java.util.UUID)}, placing the player at {@code at} ({x, y, z}) rather than where they are: a
+     * setback for a player promoted for cheating. Pumpkin sees their next move from there.
+     */
+    public java.util.concurrent.CompletableFuture<Boolean> promote(java.util.UUID player, double[] at) {
+        return session(player).map(s -> s.attach(at))
                 .orElse(java.util.concurrent.CompletableFuture.completedFuture(false));
     }
 

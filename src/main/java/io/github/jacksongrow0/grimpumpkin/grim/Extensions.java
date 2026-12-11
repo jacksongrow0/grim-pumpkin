@@ -139,6 +139,9 @@ final class Extensions {
         @Override public void everyTick(Runnable task) { grim.platform().everyTick(task); }
         @Override public void checkOnJoin(Predicate<UUID> which) { grim.checkOnJoin(which); }
         @Override public CompletableFuture<Boolean> promote(UUID player) { return grim.promote(player); }
+        @Override public CompletableFuture<Boolean> promote(UUID player, double x, double y, double z) {
+            return grim.promote(player, new double[] {x, y, z});
+        }
         @Override public boolean checked(UUID player) { return grim.checked(player); }
     }
 }

@@ -233,28 +233,28 @@ final class GrimSession {
     /**
      * Starts checking an unchecked player mid-session, without the client noticing: fresh Grim state, built from what
      * Pumpkin has told the client ({@link SessionState}, {@link ServerWorld}), then a teleport to where the player
-     * already is, which Grim sees confirmed. Completes true once Grim checks them; false if it can't (gone, or Grim
+     * already is (or to {@code at}, {x, y, z}, when not null), which Grim sees confirmed. Completes true once Grim checks them; false if it can't (gone, or Grim
      * chose not to).
      */
-    java.util.concurrent.CompletableFuture<Boolean> attach() {
+    java.util.concurrent.CompletableFuture<Boolean> attach(double[] at) {
         var done = new java.util.concurrent.CompletableFuture<Boolean>();
-        session.eventLoop().execute(() -> attachWhenSettled(done, System.nanoTime() + SETTLE_NANOS));
+        session.eventLoop().execute(() -> attachWhenSettled(done, System.nanoTime() + SETTLE_NANOS, at));
         return done;
     }
 
     // Grim must start after the client answered every teleport Pumpkin sent before: an answer to one Grim never saw
     // would read as a move across the map.
-    private void attachWhenSettled(java.util.concurrent.CompletableFuture<Boolean> done, long deadline) {
+    private void attachWhenSettled(java.util.concurrent.CompletableFuture<Boolean> done, long deadline, double[] at) {
         if (checked || !joined || !online()) {
             done.complete(checked);
             return;
         }
         if (!state.pendingTeleports.isEmpty() && System.nanoTime() < deadline) {
-            session.eventLoop().schedule(() -> attachWhenSettled(done, deadline), 50, java.util.concurrent.TimeUnit.MILLISECONDS);
+            session.eventLoop().schedule(() -> attachWhenSettled(done, deadline, at), 50, java.util.concurrent.TimeUnit.MILLISECONDS);
             return;
         }
         try {
-            done.complete(seed());
+            done.complete(seed(at));
         } catch (Throwable error) {
             LOG.log(Level.SEVERE, "Could not start Grim for " + name(), error);
             GrimAPI.INSTANCE.getPlayerDataManager().remove(user);
@@ -263,7 +263,7 @@ final class GrimSession {
         }
     }
 
-    private boolean seed() throws Exception {
+    private boolean seed(double[] at) throws Exception {
         var players = GrimAPI.INSTANCE.getPlayerDataManager();
         players.addUser(user);
         GrimPlayer grim = players.getPlayer(user);
@@ -317,9 +317,10 @@ final class GrimSession {
         grim.inventory.inventory.setSelected(slot);
         // The inventory: Pumpkin resends it, for real (the client already has it).
         requestInventory();
-        // Where the player is: a teleport to their own position, which Grim sees the client confirm.
+        // Where the player is (or {@code at}, a setback): a teleport there, which Grim sees the client confirm.
         user.sendPacket(new WrapperPlayServerPlayerPositionAndLook(PLACEMENTS.getAndIncrement(),
-                new Vector3d(s.x, s.y, s.z), new Vector3d(0, 0, 0), s.yaw, s.pitch, RelativeFlag.NONE));
+                at == null ? new Vector3d(s.x, s.y, s.z) : new Vector3d(at[0], at[1], at[2]), new Vector3d(0, 0, 0),
+                s.yaw, s.pitch, RelativeFlag.NONE));
         return true;
     }
 
