@@ -8,6 +8,8 @@ import ac.grim.grimac.shaded.packetevents.protocol.potion.PotionType;
 import ac.grim.grimac.shaded.packetevents.protocol.teleport.RelativeFlag;
 import ac.grim.grimac.shaded.packetevents.util.Vector3d;
 import ac.grim.grimac.shaded.packetevents.wrapper.PacketWrapper;
+import ac.grim.grimac.shaded.packetevents.wrapper.play.client.WrapperPlayClientKeepAlive;
+import ac.grim.grimac.shaded.packetevents.wrapper.play.client.WrapperPlayClientPlayerAbilities;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.client.WrapperPlayClientTeleportConfirm;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerChangeGameState;
@@ -20,6 +22,7 @@ import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerE
 import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerInitializeWorldBorder;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerJoinGame;
+import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerKeepAlive;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerPlayerAbilities;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerPlayerPositionAndLook;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerRemoveEntityEffect;
@@ -72,6 +75,12 @@ final class SessionState {
     // Where the client is, from its moves and the teleports it confirmed.
     double x, y, z;
     float yaw, pitch;
+    boolean onGround;
+    /** The client's own flight toggle (it says when it starts or stops flying). */
+    boolean clientFlying;
+    /** The last keep-alive's round trip. */
+    volatile long pingMillis;
+    private final Map<Long, Long> keepAlives = new LinkedHashMap<>();
     /** Pumpkin's teleports the client hasn't confirmed yet: Grim must start after them. */
     final Set<Integer> pendingTeleports = new HashSet<>();
     private final Map<Integer, WrapperPlayServerPlayerPositionAndLook> teleports = new LinkedHashMap<>();
@@ -92,7 +101,14 @@ final class SessionState {
                 respawn = new WrapperPlayServerRespawn(event);
                 clearWorld();
             }
-            case PLAYER_ABILITIES -> abilities = new WrapperPlayServerPlayerAbilities(event);
+            case PLAYER_ABILITIES -> {
+                abilities = new WrapperPlayServerPlayerAbilities(event);
+                clientFlying = abilities.isFlying();
+            }
+            case KEEP_ALIVE -> {
+                if (keepAlives.size() > 16) keepAlives.remove(keepAlives.keySet().iterator().next());
+                keepAlives.put(new WrapperPlayServerKeepAlive(event).getId(), System.nanoTime());
+            }
             case UPDATE_HEALTH -> health = new WrapperPlayServerUpdateHealth(event);
             case CHANGE_GAME_STATE -> {
                 var change = new WrapperPlayServerChangeGameState(event);
@@ -165,8 +181,9 @@ final class SessionState {
     /** A packet the client sent that Pumpkin will see. */
     void received(PacketReceiveEvent event, PacketType.Play.Client type) {
         switch (type) {
-            case PLAYER_POSITION, PLAYER_POSITION_AND_ROTATION, PLAYER_ROTATION -> {
+            case PLAYER_POSITION, PLAYER_POSITION_AND_ROTATION, PLAYER_ROTATION, PLAYER_FLYING -> {
                 var move = new WrapperPlayClientPlayerFlying(event);
+                onGround = move.isOnGround();
                 if (move.hasPositionChanged()) {
                     x = move.getLocation().getX();
                     y = move.getLocation().getY();
@@ -177,6 +194,11 @@ final class SessionState {
                     pitch = move.getLocation().getPitch();
                 }
             }
+            case KEEP_ALIVE -> {
+                Long sent = keepAlives.remove(new WrapperPlayClientKeepAlive(event).getId());
+                if (sent != null) pingMillis = (System.nanoTime() - sent) / 1_000_000;
+            }
+            case PLAYER_ABILITIES -> clientFlying = new WrapperPlayClientPlayerAbilities(event).isFlying();
             case TELEPORT_CONFIRM -> {
                 int id = new WrapperPlayClientTeleportConfirm(event).getTeleportId();
                 pendingTeleports.remove(id);

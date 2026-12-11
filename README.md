@@ -99,6 +99,16 @@ someone mid-session. No world reload: the relay keeps what Pumpkin told each unc
 the entities they see) and its own copy of the blocks, replays that to Grim alone, then sends the client a teleport to
 where it already is, which Grim sees confirmed. The client notices at most that teleport (it stops their momentum).
 
+### Extensions
+
+A server can add its own code to the relay without forking it: `--extensions <dir>` loads every jar there that lists
+an `io.github.jacksongrow0.grimpumpkin.api.RelayExtension` in `META-INF/services` (embedders call
+`GrimPumpkin.enable`). An extension gets a `RelayApi`: every player's packets through PacketEvents listeners (checked
+by Grim or not, on the player's event loop, cancellable), join and quit hooks, a `RelayPlayer` view of each player
+(position, ground, game mode, abilities, health, effects, ping, and the blocks Pumpkin sent), the relay's tick,
+`checkOnJoin` and `promote`. Compile against the Grim jar grim-pumpkin ships (PacketEvents is shaded inside it), and
+don't bundle it.
+
 ## Building and testing
 
 ```sh

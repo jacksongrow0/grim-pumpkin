@@ -57,6 +57,8 @@ final class GrimSession {
 
     /** What Pumpkin has told this player, for a promotion (see {@link SessionState}). */
     final SessionState state = new SessionState();
+    /** This player as extensions see it. */
+    final PlayerView view = new PlayerView(this);
     // Whether Grim checks this player. Unchecked: Grim keeps no state for them, and its listeners pass them by.
     private volatile boolean checked = true;
     // While the relay replays state to Grim alone: the tracker must not record its own replay.
@@ -129,6 +131,11 @@ final class GrimSession {
             for (long key : chunks) world.release((int) (key >> 32), (int) key);
         }
         chunks.clear();
+    }
+
+    /** Whether the client has this chunk column. */
+    boolean hasChunk(int chunkX, int chunkZ) {
+        return chunks.contains(key(chunkX, chunkZ));
     }
 
     private static long key(int chunkX, int chunkZ) {

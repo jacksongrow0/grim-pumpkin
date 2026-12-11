@@ -42,7 +42,7 @@ import org.junit.jupiter.api.io.TempDir;
  */
 class GrimLiveTest {
     private static final String STAFF = "staff";
-    private static final List<String> LATE = List.of("late_legit", "late_nofall");
+    private static final List<String> LATE = List.of("late_legit", "late_nofall", "late_ext");
 
     @TempDir
     static Path grimFolder;
@@ -50,6 +50,7 @@ class GrimLiveTest {
     static Path pumpkinFolder;
 
     private static GrimPumpkin grim;
+    private static final Watcher watcher = new Watcher();
     private static PumpkinServer pumpkin;
     private static Relay relay;
     private static final List<String> flags = new CopyOnWriteArrayList<>();
@@ -67,6 +68,7 @@ class GrimLiveTest {
         relay = Relay.start(new InetSocketAddress("127.0.0.1", 0), new InetSocketAddress("127.0.0.1", pumpkin.port), grim.tap(), 2);
         // Players named late_ start unchecked, as a server checking only suspects would have them.
         grim.checkOnJoin(id -> LATE.stream().noneMatch(name -> TestPlayer.offlineId(name).equals(id)));
+        grim.enable(watcher);
         var bus = GrimAPI.INSTANCE.getEventBus();
         var plugin = GrimAPI.INSTANCE.getGrimPlugin();
         bus.subscribe(plugin, FlagEvent.class, e -> flags.add(
@@ -390,6 +392,82 @@ class GrimLiveTest {
             assertNull(cheater.disconnect);
             noErrors();
         }
+    }
+
+    /** An extension that watches every player's moves, as Sentinel would. */
+    static final class Watcher implements io.github.jacksongrow0.grimpumpkin.api.RelayExtension {
+        volatile io.github.jacksongrow0.grimpumpkin.api.RelayApi api;
+        final List<String> joins = new CopyOnWriteArrayList<>(), quits = new CopyOnWriteArrayList<>();
+        final Map<String, AtomicInteger> moves = new ConcurrentHashMap<>();
+        // A move seen in a listener, with where the view had the player then (before this move).
+        final Map<String, double[]> lastMove = new ConcurrentHashMap<>();
+
+        @Override
+        public void enable(io.github.jacksongrow0.grimpumpkin.api.RelayApi relay) {
+            this.api = relay;
+            relay.onJoin(player -> joins.add(player.name()));
+            relay.onQuit(player -> quits.add(player.name()));
+            relay.listen(new ac.grim.grimac.shaded.packetevents.event.PacketListener() {
+                @Override
+                public void onPacketReceive(ac.grim.grimac.shaded.packetevents.event.PacketReceiveEvent event) {
+                    var type = event.getPacketType();
+                    if (type != ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketType.Play.Client.PLAYER_POSITION
+                            && type != ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketType.Play.Client.PLAYER_POSITION_AND_ROTATION) return;
+                    relay.player(event.getUser()).ifPresent(player -> {
+                        var move = new ac.grim.grimac.shaded.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying(event);
+                        moves.computeIfAbsent(player.name(), k -> new AtomicInteger()).incrementAndGet();
+                        lastMove.put(player.name(), new double[] {move.getLocation().getX(), move.getLocation().getY(), move.getLocation().getZ()});
+                    });
+                }
+            }, ac.grim.grimac.shaded.packetevents.event.PacketListenerPriority.LOW);
+        }
+    }
+
+    @Test
+    void extensionsSeeEveryPlayerAndCanPromote() throws Exception {
+        assumeTrue(PumpkinServer.binary() != null, "PUMPKIN_BIN is not set");
+        TestPlayer player = join("late_ext");
+        Thread playing = playFor(player, 8_000);
+        settle(player);
+        await("the join hook", () -> watcher.joins.contains("late_ext"));
+        var view = watcher.api.player(player.id).orElseThrow();
+        assertEquals(view, watcher.api.player(session(player).user).orElseThrow());
+        assertTrue(watcher.api.players().contains(view));
+        assertFalse(view.checked(), "late_ext should start unchecked");
+
+        // An unchecked player's packets still reach extensions.
+        for (int i = 0; i < 10; i++) {
+            player.move(player.x, player.y, player.z + 0.1, true);
+            player.tickEnd();
+            Thread.sleep(50);
+        }
+        await("the moves", () -> watcher.moves.getOrDefault("late_ext", new AtomicInteger()).get() >= 10);
+        assertEquals(player.z, watcher.lastMove.get("late_ext")[2], 1e-9);
+        // And the view has the player as the client and Pumpkin do.
+        await("the view's position", () -> Math.abs(view.z() - player.z) < 1e-9);
+        assertEquals(player.x, view.x(), 1e-9);
+        assertEquals(player.y, view.y(), 1e-9);
+        assertTrue(view.onGround());
+        assertEquals(player.entityId, view.entityId());
+        assertNotNull(view.gameMode());
+        assertEquals(player.health, view.health(), 0.01);
+        int bx = (int) Math.floor(view.x()), by = (int) Math.floor(view.y()) - 1, bz = (int) Math.floor(view.z());
+        assertTrue(view.chunkLoaded(bx >> 4, bz >> 4));
+        assertEquals(session(player).world().blockId(bx, by, bz), view.blockAt(bx, by, bz));
+        // The test bot doesn't fall: it hovers where it spawned, a little above the ground.
+        assertTrue(java.util.stream.IntStream.range(by - 8, by + 1).anyMatch(y -> view.blockAt(bx, y, bz) != 0),
+                "No ground under the player in the view");
+        // Pumpkin sends the player none of its attributes; a value would come from what it sent.
+        assertTrue(view.attribute("movement_speed").isEmpty() || view.attribute("movement_speed").getAsDouble() > 0);
+
+        assertTrue(watcher.api.promote(player.id).get(6, java.util.concurrent.TimeUnit.SECONDS));
+        assertTrue(view.checked());
+        playing.join();
+        player.close();
+        await("the quit hook", () -> watcher.quits.contains("late_ext"));
+        assertTrue(watcher.api.player(player.id).isEmpty());
+        assertNull(player.disconnect);
+        noErrors();
     }
 
     private static void fall(TestPlayer player, double ground, boolean claimOnGround) {

@@ -35,6 +35,7 @@ public final class GrimPumpkin implements PacketTap {
 
     private final RelayPacketEvents packets;
     private final RelayPlatform platform;
+    private volatile Extensions extensions;
     /** Protocols behind the server's still checked as the server's own: 26.2 (776) on a 26.3 (777) server. */
     private static final int CHECKED_VERSIONS_BEHIND = 1;
     private final int teleportConfirm;
@@ -82,6 +83,7 @@ public final class GrimPumpkin implements PacketTap {
     /** Stops Grim and its threads. */
     public static synchronized void stop() {
         if (installed == null) return;
+        if (installed.extensions != null) installed.extensions.disableAll();
         GrimAPI.INSTANCE.stop();
         installed.platform.shutdown();
         installed = null;
@@ -200,6 +202,41 @@ public final class GrimPumpkin implements PacketTap {
         platform.joined(grim);
         grim.join();
         if (!checkOnJoin.test(grim.uuid())) grim.detach();
+        Extensions extensions = this.extensions;
+        if (extensions != null) extensions.joined(grim);
+    }
+
+    // ---- Extensions --------------------------------------------------------------------------------------------
+
+    /**
+     * Enables the extensions in the jars of {@code folder} (see {@link io.github.jacksongrow0.grimpumpkin.api.RelayExtension});
+     * their own folders go there too. Call before the relay starts.
+     */
+    public synchronized void loadExtensions(Path folder) throws Exception {
+        Extensions extensions = extensions(folder);
+        for (var extension : extensions.load()) extensions.enable(extension);
+    }
+
+    /** Enables one extension from code (embedding, tests). Its folder is {@code ./extensions/<name>}. */
+    public synchronized void enable(io.github.jacksongrow0.grimpumpkin.api.RelayExtension extension) throws Exception {
+        extensions(null).enable(extension);
+    }
+
+    private Extensions extensions(Path folder) {
+        if (extensions == null) extensions = new Extensions(this, folder);
+        return extensions;
+    }
+
+    RelayPacketEvents packetEvents() {
+        return packets;
+    }
+
+    java.util.Optional<GrimSession> session(java.util.UUID id) {
+        return platform.online().stream().filter(s -> id.equals(s.uuid())).findFirst();
+    }
+
+    java.util.Collection<GrimSession> sessions() {
+        return platform.online();
     }
 
     // ---- Checked players ---------------------------------------------------------------------------------------
@@ -236,6 +273,8 @@ public final class GrimPumpkin implements PacketTap {
         if (!(session.attachment() instanceof GrimSession grim)) return;
         grim.closed();
         platform.left(grim);
+        Extensions extensions = this.extensions;
+        if (extensions != null && grim.joined()) extensions.quit(grim);
     }
 
     /** Grim's optional end-of-tick reach handling ("Reach.enable-post-packet"), on the relay's tick. */
