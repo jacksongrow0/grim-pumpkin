@@ -114,6 +114,11 @@ final class ServerInventory implements PlatformInventory {
         menuType = -1;
     }
 
+    /** The held hotbar slot, 0-8. */
+    int held() {
+        return held;
+    }
+
     int containerId() {
         return containerId;
     }

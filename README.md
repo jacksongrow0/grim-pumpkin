@@ -90,6 +90,15 @@ The relay sees packets, not Pumpkin's internals, so:
 Keep Pumpkin's port reachable only from the relay (bind it to `127.0.0.1`): anyone who can reach it directly skips the
 anticheat.
 
+### Checking only some players (embedding)
+
+Grim costs about a core per hundred players. A server that runs cheaper checks of its own on everyone can have Grim
+check only suspects: embed the relay (`GrimPumpkin.install`, `Relay.start`), choose who is checked from their join with
+`GrimPumpkin.checkOnJoin(uuid -> ...)` (everyone by default), and call `GrimPumpkin.promote(uuid)` to start checking
+someone mid-session. No world reload: the relay keeps what Pumpkin told each unchecked player (the join, their state,
+the entities they see) and its own copy of the blocks, replays that to Grim alone, then sends the client a teleport to
+where it already is, which Grim sees confirmed. The client notices at most that teleport (it stops their momentum).
+
 ## Building and testing
 
 ```sh

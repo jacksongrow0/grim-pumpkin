@@ -9,6 +9,14 @@ import ac.grim.grimac.shaded.packetevents.protocol.player.GameMode;
 import ac.grim.grimac.shaded.packetevents.protocol.world.chunk.BaseChunk;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.client.WrapperPlayClientPlayerInput;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerWindowItems;
+import ac.grim.grimac.shaded.packetevents.wrapper.PacketWrapper;
+import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
+import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerPlayerPositionAndLook;
+import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerSetPassengers;
+import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerUpdateAttributes;
+import ac.grim.grimac.shaded.packetevents.protocol.teleport.RelativeFlag;
+import ac.grim.grimac.shaded.packetevents.util.Vector3d;
+import ac.grim.grimac.utils.chunks.Column;
 import io.github.jacksongrow0.grimpumpkin.protocol.Wire;
 import ac.grim.grimac.shaded.packetevents.PacketEvents;
 import ac.grim.grimac.shaded.packetevents.event.PacketSendEvent;
@@ -46,6 +54,13 @@ final class GrimSession {
     final User user;
     // Set once the player finished configuration the first time (a Bukkit join): the native player from then on.
     private volatile boolean joined;
+
+    /** What Pumpkin has told this player, for a promotion (see {@link SessionState}). */
+    final SessionState state = new SessionState();
+    // Whether Grim checks this player. Unchecked: Grim keeps no state for them, and its listeners pass them by.
+    private volatile boolean checked = true;
+    // While the relay replays state to Grim alone: the tracker must not record its own replay.
+    volatile boolean replaying;
 
     /** The player's inventory as Pumpkin has it (see {@link ServerInventory}). */
     final ServerInventory inventory = new ServerInventory(this);
@@ -187,6 +202,133 @@ final class GrimSession {
         if (joined) return;
         joined = true;
         PacketEvents.getAPI().getEventManager().callEvent(new UserLoginEvent(user, this));
+    }
+
+    // ---- Checked or not ------------------------------------------------------------------------------------------
+
+    boolean checked() {
+        return checked;
+    }
+
+    /** Stops checking this player: Grim's state for them is dropped. On the event loop. */
+    void detach() {
+        if (!checked) return;
+        checked = false;
+        GrimAPI.INSTANCE.getPlayerDataManager().remove(user);
+    }
+
+    /** How long a promotion waits for the client to confirm Pumpkin's teleports before going ahead anyway. */
+    private static final long SETTLE_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+    /** Ids of the teleports that place a promoted player for Grim: far from Pumpkin's (counting up) and Grim's. */
+    private static final java.util.concurrent.atomic.AtomicInteger PLACEMENTS =
+            new java.util.concurrent.atomic.AtomicInteger(-1_500_000_000);
+
+    /**
+     * Starts checking an unchecked player mid-session, without the client noticing: fresh Grim state, built from what
+     * Pumpkin has told the client ({@link SessionState}, {@link ServerWorld}), then a teleport to where the player
+     * already is, which Grim sees confirmed. Completes true once Grim checks them; false if it can't (gone, or Grim
+     * chose not to).
+     */
+    java.util.concurrent.CompletableFuture<Boolean> attach() {
+        var done = new java.util.concurrent.CompletableFuture<Boolean>();
+        session.eventLoop().execute(() -> attachWhenSettled(done, System.nanoTime() + SETTLE_NANOS));
+        return done;
+    }
+
+    // Grim must start after the client answered every teleport Pumpkin sent before: an answer to one Grim never saw
+    // would read as a move across the map.
+    private void attachWhenSettled(java.util.concurrent.CompletableFuture<Boolean> done, long deadline) {
+        if (checked || !joined || !online()) {
+            done.complete(checked);
+            return;
+        }
+        if (!state.pendingTeleports.isEmpty() && System.nanoTime() < deadline) {
+            session.eventLoop().schedule(() -> attachWhenSettled(done, deadline), 50, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return;
+        }
+        try {
+            done.complete(seed());
+        } catch (Throwable error) {
+            LOG.log(Level.SEVERE, "Could not start Grim for " + name(), error);
+            GrimAPI.INSTANCE.getPlayerDataManager().remove(user);
+            checked = false;
+            done.completeExceptionally(error);
+        }
+    }
+
+    private boolean seed() throws Exception {
+        var players = GrimAPI.INSTANCE.getPlayerDataManager();
+        players.addUser(user);
+        GrimPlayer grim = players.getPlayer(user);
+        if (grim == null) return false; // Grim won't check them (exempt).
+        checked = true;
+        PacketEvents.getAPI().getEventManager().callEvent(new UserLoginEvent(user, this));
+        SessionState s = state;
+        replaying = true;
+        try {
+            // The world and the player as the client has them.
+            if (s.join != null) replay(s.join);
+            if (s.respawn != null) replay(s.respawn);
+            if (s.gameMode != null) replay(s.gameMode);
+            if (s.abilities != null) replay(s.abilities);
+            if (s.health != null) replay(s.health);
+            if (s.border != null) replay(s.border);
+            for (var change : s.borderChanges) replay(change);
+            if (s.join != null && !s.attributes.isEmpty()) {
+                replay(new WrapperPlayServerUpdateAttributes(s.join.getEntityId(), new java.util.ArrayList<>(s.attributes.values())));
+            }
+            for (var effect : s.effects.values()) replay(effect);
+            // Blocks: Grim's own copy of each column the client has, from the relay's.
+            ServerWorld world = this.world;
+            if (world != null) {
+                for (long key : chunks) {
+                    int cx = (int) (key >> 32), cz = (int) key;
+                    BaseChunk[] sections = world.copyColumn(cx, cz);
+                    if (sections == null) continue;
+                    grim.compensatedWorld.addToCache(new Column(cx, cz, sections, new long[sections.length],
+                            grim.lastTransactionSent.get()), cx, cz, null);
+                }
+            }
+            // Entities, where they are now.
+            for (var entity : s.entities.values()) {
+                replay(entity.spawn);
+                if (!entity.metadata.isEmpty()) {
+                    replay(new WrapperPlayServerEntityMetadata(entity.spawn.getEntityId(), new java.util.ArrayList<>(entity.metadata.values())));
+                }
+            }
+            for (var entity : s.entities.values()) {
+                if (entity.passengers != null) replay(new WrapperPlayServerSetPassengers(entity.spawn.getEntityId(), entity.passengers));
+            }
+        } finally {
+            replaying = false;
+        }
+        // All of it applies once the client answers this transaction, as for packets that really went out.
+        grim.sendTransaction();
+        // Grim learns the held slot only from the client's changes.
+        int slot = inventory.held();
+        grim.packetStateData.lastSlotSelected = slot;
+        grim.inventory.inventory.setSelected(slot);
+        // The inventory: Pumpkin resends it, for real (the client already has it).
+        requestInventory();
+        // Where the player is: a teleport to their own position, which Grim sees the client confirm.
+        user.sendPacket(new WrapperPlayServerPlayerPositionAndLook(PLACEMENTS.getAndIncrement(),
+                new Vector3d(s.x, s.y, s.z), new Vector3d(0, 0, 0), s.yaw, s.pitch, RelativeFlag.NONE));
+        return true;
+    }
+
+    /** A packet to Grim alone, as if Pumpkin had just sent it: Grim's listeners see it; the client doesn't. */
+    private void replay(PacketWrapper<?> wrapper) throws Exception {
+        for (Object out : PacketEvents.getAPI().getProtocolManager().transformWrappers(wrapper, channel, true)) {
+            ByteBuf buffer = (ByteBuf) out;
+            try {
+                PacketSendEvent post = PacketEventsImplHelper.handleClientBoundPacket(channel, user, player(), buffer, true);
+                PacketSendEvent pre = PacketEventsImplHelper.handleClientBoundPacket(channel, user, player(), buffer, false);
+                runAfterSend(post);
+                runAfterSend(pre);
+            } finally {
+                if (buffer.refCnt() > 0) buffer.release();
+            }
+        }
     }
 
     void closed() {

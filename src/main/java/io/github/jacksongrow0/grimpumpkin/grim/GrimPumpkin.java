@@ -199,6 +199,36 @@ public final class GrimPumpkin implements PacketTap {
     private void join(GrimSession grim) {
         platform.joined(grim);
         grim.join();
+        if (!checkOnJoin.test(grim.uuid())) grim.detach();
+    }
+
+    // ---- Checked players ---------------------------------------------------------------------------------------
+
+    private volatile java.util.function.Predicate<java.util.UUID> checkOnJoin = id -> true;
+
+    /**
+     * Which players Grim checks from their join; the rest go unchecked until {@link #promote}d. Every player by
+     * default. A server can run cheaper checks of its own on everyone and promote only suspects: Grim costs about a
+     * core per hundred players checked.
+     */
+    public void checkOnJoin(java.util.function.Predicate<java.util.UUID> which) {
+        this.checkOnJoin = which;
+    }
+
+    /** Whether Grim checks this online player now. */
+    public boolean checked(java.util.UUID player) {
+        return platform.online().stream().anyMatch(s -> player.equals(s.uuid()) && s.checked());
+    }
+
+    /**
+     * Starts checking an online, unchecked player, without a world reload: the client sees at most a teleport to where
+     * it already is. Completes true once Grim checks them (or already did); false if they're not online or Grim chose
+     * not to check them.
+     */
+    public java.util.concurrent.CompletableFuture<Boolean> promote(java.util.UUID player) {
+        return platform.online().stream().filter(s -> player.equals(s.uuid())).findFirst()
+                .map(GrimSession::attach)
+                .orElse(java.util.concurrent.CompletableFuture.completedFuture(false));
     }
 
     @Override

@@ -42,6 +42,7 @@ import org.junit.jupiter.api.io.TempDir;
  */
 class GrimLiveTest {
     private static final String STAFF = "staff";
+    private static final List<String> LATE = List.of("late_legit", "late_nofall");
 
     @TempDir
     static Path grimFolder;
@@ -64,6 +65,8 @@ class GrimLiveTest {
         pumpkin = new PumpkinServer(pumpkinFolder, true);
         grim = GrimPumpkin.install(grimFolder, PumpkinServer.PROTOCOL, pumpkinFolder);
         relay = Relay.start(new InetSocketAddress("127.0.0.1", 0), new InetSocketAddress("127.0.0.1", pumpkin.port), grim.tap(), 2);
+        // Players named late_ start unchecked, as a server checking only suspects would have them.
+        grim.checkOnJoin(id -> LATE.stream().noneMatch(name -> TestPlayer.offlineId(name).equals(id)));
         var bus = GrimAPI.INSTANCE.getEventBus();
         var plugin = GrimAPI.INSTANCE.getGrimPlugin();
         bus.subscribe(plugin, FlagEvent.class, e -> flags.add(
@@ -299,6 +302,90 @@ class GrimLiveTest {
             assertTrue(flags.stream().anyMatch(f -> f.startsWith("fall_nofall: NoFall") || f.startsWith("fall_nofall: GroundSpoof")),
                     "Grim didn't flag NoFall. Flags: " + flags);
             assertEquals(legit.health, cheater.health, "The NoFall cheater took different damage");
+            assertNull(legit.disconnect);
+            assertNull(cheater.disconnect);
+            noErrors();
+        }
+    }
+
+    @Test
+    void promotedPlayersAreCheckedAsIfFromTheirJoin() throws Exception {
+        assumeTrue(PumpkinServer.binary() != null, "PUMPKIN_BIN is not set");
+        try (TestPlayer staff = join(STAFF); TestPlayer legit = join("late_legit"); TestPlayer cheater = join("late_nofall")) {
+            Thread a = playFor(staff, 14_000);
+            Thread b = playFor(legit, 13_000);
+            Thread c = playFor(cheater, 13_000);
+            settle(staff);
+            settle(legit);
+            settle(cheater);
+            assertNull(GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(legit.id), "Grim checked a late_ player from join");
+            assertFalse(grim.checked(legit.id));
+
+            // Unchecked, they move about: Grim must start from where they are now, not where they joined.
+            int bx = (int) Math.floor(staff.x), bz = (int) Math.floor(staff.z), top = 150;
+            ServerWorld world = session(staff).world();
+            staff.command("setblock " + (bx + 3) + " " + top + " " + bz + " minecraft:stone");
+            staff.command("setblock " + (bx - 3) + " " + top + " " + bz + " minecraft:stone");
+            await("the platforms", () -> world.blockId(bx + 3, top, bz) != 0 && world.blockId(bx - 3, top, bz) != 0);
+            double ground = top + 1;
+            int legitTeleports = legit.teleports.get(), cheaterTeleports = cheater.teleports.get();
+            staff.command("tp late_legit " + (bx + 3.5) + " " + (ground + 10) + " " + (bz + 0.5));
+            staff.command("tp late_nofall " + (bx - 2.5) + " " + (ground + 10) + " " + (bz + 0.5));
+            await("the teleports up", () -> legit.teleports.get() > legitTeleports && cheater.teleports.get() > cheaterTeleports);
+
+            int legitSetbacks = legit.setbacks.get();
+            assertTrue(grim.promote(legit.id).get(6, java.util.concurrent.TimeUnit.SECONDS), "late_legit wasn't promoted");
+            assertTrue(grim.promote(cheater.id).get(6, java.util.concurrent.TimeUnit.SECONDS), "late_nofall wasn't promoted");
+            assertTrue(grim.checked(legit.id));
+            Thread.sleep(1_000); // The client answers the placement and the transaction behind the replay.
+
+            GrimPlayer state = GrimAPI.INSTANCE.getPlayerDataManager().getPlayer(legit.id);
+            assertNotNull(state, "Grim has no state for the promoted player");
+            assertEquals(legit.entityId, state.entityID, "Grim has the wrong entity id");
+            assertEquals(legit.y, state.y, 0.01, "Grim doesn't have the player where they are");
+            // Grim's blocks are Pumpkin's, as the relay copied them.
+            ServerWorld ours = session(legit).world();
+            int lx = (int) Math.floor(legit.x), ly = (int) Math.floor(legit.y), lz = (int) Math.floor(legit.z);
+            int solid = 0;
+            for (int x = lx - 12; x <= lx + 12; x += 3) {
+                for (int z = lz - 12; z <= lz + 12; z += 3) {
+                    for (int y = 40; y <= ly; y += 2) {
+                        int expected = ours.blockId(x, y, z);
+                        assertEquals(expected, state.compensatedWorld.getBlock(x, y, z).getGlobalId(), "Block at " + x + " " + y + " " + z);
+                        if (expected != 0) solid++;
+                    }
+                }
+            }
+            assertTrue(solid > 50, "Only " + solid + " non-air blocks: is Grim's copy empty?");
+            // Grim knows the other players, near where they are.
+            var other = state.compensatedEntities.getEntity(staff.entityId);
+            assertNotNull(other, "Grim doesn't know the staff player's entity");
+            assertTrue(Math.abs(other.trackedServerPosition.getPos().getX() - staff.x) < 1, "Grim has the staff player at "
+                    + other.trackedServerPosition.getPos() + ", not x=" + staff.x);
+
+            Thread legitFall = Thread.ofVirtual().start(() -> fall(legit, ground, false));
+            Thread cheaterFall = Thread.ofVirtual().start(() -> fall(cheater, ground, true));
+            legitFall.join();
+            cheaterFall.join();
+            await("fall damage", () -> legit.health < 20 && cheater.health < 20);
+            // The placement is the only teleport Grim sent the honest player.
+            assertEquals(1, legit.setbacks.get() - legitSetbacks, "Grim set the honest player back. Flags: " + flags);
+
+            Thread.sleep(500);
+            List<String> legitFlags = flags.stream().filter(f -> f.startsWith("late_legit")).toList();
+            // A blink, now that Grim checks them.
+            int before = legit.setbacks.get();
+            legit.move(legit.x + 30, legit.y, legit.z, true);
+            legit.tickEnd();
+            await("the blink's setback", () -> legit.setbacks.get() > before);
+            a.join();
+            b.join();
+            c.join();
+
+            assertTrue(legitFlags.isEmpty(), "Grim flagged the promoted player's honest fall: " + legitFlags);
+            assertTrue(flags.stream().anyMatch(f -> f.startsWith("late_nofall: NoFall") || f.startsWith("late_nofall: GroundSpoof")),
+                    "Grim didn't flag the promoted NoFall. Flags: " + flags);
+            assertEquals(legit.health, cheater.health, "The promoted NoFall cheater took different damage");
             assertNull(legit.disconnect);
             assertNull(cheater.disconnect);
             noErrors();

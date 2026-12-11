@@ -4,7 +4,11 @@ import ac.grim.grimac.platform.api.world.PlatformChunk;
 import ac.grim.grimac.platform.api.world.PlatformWorld;
 import ac.grim.grimac.shaded.packetevents.protocol.player.ClientVersion;
 import ac.grim.grimac.shaded.packetevents.protocol.world.chunk.BaseChunk;
+import ac.grim.grimac.shaded.packetevents.protocol.stream.NetStreamInput;
+import ac.grim.grimac.shaded.packetevents.protocol.stream.NetStreamOutput;
 import ac.grim.grimac.shaded.packetevents.protocol.world.chunk.impl.v_1_18.Chunk_v1_18;
+import ac.grim.grimac.shaded.packetevents.protocol.world.chunk.palette.DataPalette;
+import ac.grim.grimac.shaded.packetevents.protocol.world.chunk.palette.PaletteType;
 import ac.grim.grimac.shaded.packetevents.protocol.world.states.WrappedBlockState;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -96,6 +100,31 @@ final class ServerWorld implements PlatformWorld {
             if (section < 0 || section >= column.sections.length || column.sections[section] == null) return 0;
             return column.sections[section].getBlockId(x & 15, y & 15, z & 15);
         }
+    }
+
+    /**
+     * A copy of the column's sections Grim may keep and change (its own world copy, for a promotion); null if the
+     * relay doesn't hold the column. Empty sections stay null.
+     */
+    BaseChunk[] copyColumn(int chunkX, int chunkZ) {
+        Column column = columns.get(key(chunkX, chunkZ));
+        if (column == null) return null;
+        synchronized (column) {
+            BaseChunk[] copy = new BaseChunk[column.sections.length];
+            for (int i = 0; i < copy.length; i++) {
+                if (column.sections[i] instanceof Chunk_v1_18 section && !section.isEmpty()) copy[i] = copy(section);
+            }
+            return copy;
+        }
+    }
+
+    /** Through PacketEvents' own palette format, so the copy shares nothing. */
+    private static Chunk_v1_18 copy(Chunk_v1_18 section) {
+        var bytes = new java.io.ByteArrayOutputStream();
+        DataPalette.write(new NetStreamOutput(bytes), section.getChunkData());
+        DataPalette blocks = DataPalette.read(new NetStreamInput(new java.io.ByteArrayInputStream(bytes.toByteArray())),
+                PaletteType.CHUNK);
+        return new Chunk_v1_18(section.getBlockCount(), section.getFluidCount(), blocks, null);
     }
 
     int loadedColumns() {

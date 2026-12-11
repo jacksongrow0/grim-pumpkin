@@ -50,8 +50,9 @@ final class ServerTracker implements PacketListener {
         PacketTypeCommon type = event.getPacketType();
         if (!(type instanceof PacketType.Play.Server server)) return;
         GrimSession session = GrimSession.of(event.getChannel());
-        if (session == null) return;
+        if (session == null || session.replaying) return;
         ServerInventory inventory = session.inventory;
+        session.state.sent(event, server);
         switch (server) {
             case JOIN_GAME -> {
                 WrapperPlayServerJoinGame join = new WrapperPlayServerJoinGame(event);
@@ -117,6 +118,7 @@ final class ServerTracker implements PacketListener {
         if (!(event.getPacketType() instanceof PacketType.Play.Client client)) return;
         GrimSession session = GrimSession.of(event.getChannel());
         if (session == null) return;
+        session.state.received(event, client);
         switch (client) {
             case HELD_ITEM_CHANGE -> session.inventory.held(new WrapperPlayClientHeldItemChange(event).getSlot());
             case CREATIVE_INVENTORY_ACTION -> {
