@@ -419,7 +419,10 @@ class GrimLiveTest {
                         lastMove.put(player.name(), new double[] {move.getLocation().getX(), move.getLocation().getY(), move.getLocation().getZ()});
                     });
                 }
-            }, ac.grim.grimac.shaded.packetevents.event.PacketListenerPriority.LOW);
+            }, ac.grim.grimac.shaded.packetevents.event.PacketListenerPriority.LOW, List.of(
+                    // Typed, so the whole suite runs with the relay skipping unchecked players' other packets.
+                    ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketType.Play.Client.PLAYER_POSITION,
+                    ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketType.Play.Client.PLAYER_POSITION_AND_ROTATION));
         }
     }
 

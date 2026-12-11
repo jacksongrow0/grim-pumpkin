@@ -2,6 +2,7 @@ package io.github.jacksongrow0.grimpumpkin.api;
 
 import ac.grim.grimac.shaded.packetevents.event.PacketListener;
 import ac.grim.grimac.shaded.packetevents.event.PacketListenerPriority;
+import ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketTypeCommon;
 import ac.grim.grimac.shaded.packetevents.protocol.player.User;
 import java.nio.file.Path;
 import java.util.Collection;
@@ -25,6 +26,14 @@ public interface RelayApi {
      * a server packet keeps it from the client. Grim's own listeners run at NORMAL.
      */
     void listen(PacketListener listener, PacketListenerPriority priority);
+
+    /**
+     * As {@link #listen(PacketListener, PacketListenerPriority)}, for a listener that reads only {@code types} (play
+     * packets) of players Grim doesn't check; it still sees every packet of checked players, and every packet outside
+     * play. The relay passes other play packets of unchecked players straight through, which saves most of its CPU on
+     * a busy server: prefer this whenever the listener's packets are known.
+     */
+    void listen(PacketListener listener, PacketListenerPriority priority, Collection<? extends PacketTypeCommon> types);
 
     /** The player of a packet event's user; empty before the player has joined (login, configuration). */
     Optional<RelayPlayer> player(User user);

@@ -39,6 +39,8 @@ public final class TestPlayer implements AutoCloseable {
     public volatile String disconnect;
     public volatile double x, y, z;
     public volatile float yaw, pitch;
+    /** Where the last setback (a teleport of Grim's, negative id) put the player, for diagnosis. */
+    public volatile String lastSetback;
     /** System chat (as raw text: component NBT keeps plain strings readable), command trees and completions seen. */
     public final List<String> chat = new CopyOnWriteArrayList<>();
     public volatile String commandTree = "";
@@ -166,10 +168,17 @@ public final class TestPlayer implements AutoCloseable {
      * can't send (beyond ±90). Safe to call while {@link #play} runs on another thread.
      */
     public void look(float yaw, float pitch) throws IOException {
+        look(yaw, pitch, false);
+    }
+
+    /** As {@link #look(float, float)}, saying whether the player is on the ground (a player standing still is). */
+    public void look(float yaw, float pitch, boolean onGround) throws IOException {
         ByteBuf rotation = Conn.buf();
         rotation.writeFloat(yaw).writeFloat(pitch);
-        rotation.writeByte(0); // Not on the ground, no horizontal collision.
+        rotation.writeByte(onGround ? 1 : 0); // No horizontal collision.
         conn.send(id(PacketType.Play.Client.PLAYER_ROTATION), rotation);
+        this.yaw = yaw;
+        this.pitch = pitch;
     }
 
     /** Moves to x, y, z (a position-only movement packet), as fast as asked: nothing checks it here. */
@@ -277,6 +286,7 @@ public final class TestPlayer implements AutoCloseable {
                 this.z = (relative & 0x04) != 0 ? this.z + z : z;
                 this.yaw = (relative & 0x08) != 0 ? this.yaw + yaw : yaw;
                 this.pitch = (relative & 0x10) != 0 ? this.pitch + pitch : pitch;
+                if (teleport < 0) lastSetback = "%.2f %.2f %.2f (relative %d)".formatted(this.x, this.y, this.z, relative);
                 // Since 26.3 the confirmation carries where the client ended up.
                 ByteBuf confirm = Conn.buf();
                 Wire.writeVarInt(confirm, teleport);

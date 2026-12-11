@@ -16,7 +16,8 @@ public final class PumpkinServer implements AutoCloseable {
 
     public final int port;
     private final Path log;
-    private final Process process;
+    /** Pumpkin itself (its CPU, for benchmarks). */
+    public final Process process;
 
     /** The binary from PUMPKIN_BIN, or null when it isn't set (live tests are then skipped). */
     public static String binary() {

@@ -31,8 +31,10 @@ public final class Session {
     private final Channel client;
     private final CompressionCodec clientCompression;
     private final PacketTap tap;
+    private final Outbox toClient;
     private Channel server;
     private CompressionCodec serverCompression;
+    private Outbox toServer;
 
     // Serverbound and clientbound states differ briefly: the client switches when it sends an acknowledgement, the
     // server when it reads it. Packets the server sent before that still arrive in the old state.
@@ -51,6 +53,7 @@ public final class Session {
         this.client = client;
         this.clientCompression = clientCompression;
         this.tap = tap;
+        this.toClient = new Outbox(client, clientCompression);
         client.attr(KEY).set(this);
     }
 
@@ -62,6 +65,7 @@ public final class Session {
     void connected(Channel server, CompressionCodec serverCompression) {
         this.server = server;
         this.serverCompression = serverCompression;
+        this.toServer = new Outbox(server, serverCompression);
     }
 
     public Channel client() {
@@ -103,31 +107,42 @@ public final class Session {
      * {@code packet}. Call on the event loop.
      */
     public void sendToClient(ByteBuf packet, boolean flush) {
-        write(client, packet, flush);
+        write(toClient, packet, flush);
     }
 
     /** Writes a packet (id first) to Pumpkin, past the tap, as if the player had sent it. Takes ownership. */
     public void sendToServer(ByteBuf packet, boolean flush) {
-        write(server, packet, flush);
+        write(toServer, packet, flush);
     }
 
-    private static void write(Channel channel, ByteBuf packet, boolean flush) {
-        if (channel == null || !channel.isActive()) {
+    private static void write(Outbox outbox, ByteBuf packet, boolean flush) {
+        if (outbox == null) {
             packet.release();
             return;
         }
-        if (flush) channel.writeAndFlush(packet, channel.voidPromise());
-        else channel.write(packet, channel.voidPromise());
+        outbox.write(packet);
+        if (flush) outbox.flush();
     }
 
     /** A packet from the proxy, on its way to Pumpkin. Takes ownership of {@code packet}. */
     void fromClient(ByteBuf packet) {
+        int id;
+        ProtocolState state = serverbound;
         try {
-            int id = peekId(packet);
-            ProtocolState state = serverbound;
+            id = peekId(packet);
             observeServerbound(state, id, packet);
+        } catch (RuntimeException e) {
+            packet.release();
+            throw e;
+        }
+        if (!tap.wants(this, Direction.SERVERBOUND, state, id)) {
+            toServer.write(packet);
+            return;
+        }
+        packet = own(packet);
+        try {
             boolean forward = tap.packet(this, Direction.SERVERBOUND, state, id, packet);
-            if (forward && packet.isReadable() && server.isActive()) server.write(packet.retain(), server.voidPromise());
+            if (forward && packet.isReadable()) toServer.write(packet.retain());
             runAfterForward();
         } finally {
             packet.release();
@@ -136,16 +151,28 @@ public final class Session {
 
     /** A packet from Pumpkin, on its way to the proxy. Takes ownership of {@code packet}. */
     void fromServer(ByteBuf packet) {
+        int id;
         try {
-            int id = peekId(packet);
-            ProtocolState state = clientbound;
+            id = peekId(packet);
+        } catch (RuntimeException e) {
+            packet.release();
+            throw e;
+        }
+        ProtocolState state = clientbound;
+        if (state == ProtocolState.PLAY && !tap.wants(this, Direction.CLIENTBOUND, state, id)
+                && (ids == null || id != ids.playStartConfiguration())) {
+            toClient.write(packet);
+            return;
+        }
+        packet = own(packet);
+        try {
             if (state == ProtocolState.LOGIN && id == PacketIds.LOGIN_SET_COMPRESSION) {
                 // Pumpkin compresses from its next packet on and expects the same of us; the proxy does once it has
                 // read this one, which goes out uncompressed. It is never the tap's to drop.
                 int threshold = Wire.readVarInt(packet.duplicate().skipBytes(1));
                 tap.packet(this, Direction.CLIENTBOUND, state, id, packet.duplicate());
                 serverCompression.threshold(threshold);
-                if (client.isActive()) client.write(packet.retain(), client.voidPromise());
+                toClient.write(packet.retain());
                 clientCompression.threshold(threshold);
                 runAfterForward();
                 return;
@@ -155,8 +182,17 @@ public final class Session {
                 clientbound = ProtocolState.CONFIGURATION;
             }
             boolean forward = tap.packet(this, Direction.CLIENTBOUND, state, id, packet);
-            if (forward && packet.isReadable() && client.isActive()) client.write(packet.retain(), client.voidPromise());
+            if (forward && packet.isReadable()) toClient.write(packet.retain());
             runAfterForward();
+        } finally {
+            packet.release();
+        }
+    }
+
+    /** A packet in a buffer of its own, which a tap may rewrite (and grow); releases {@code packet}. */
+    private static ByteBuf own(ByteBuf packet) {
+        try {
+            return packet.alloc().buffer(packet.readableBytes()).writeBytes(packet);
         } finally {
             packet.release();
         }
@@ -214,11 +250,11 @@ public final class Session {
     }
 
     void flushServer() {
-        if (server != null) server.flush();
+        if (toServer != null) toServer.flush();
     }
 
     void flushClient() {
-        client.flush();
+        toClient.flush();
     }
 
     /** Closes both sides once what's queued has been written. Safe from any thread. */
@@ -229,8 +265,12 @@ public final class Session {
         }
         if (!closing) {
             closing = true;
+            toClient.drain();
             flushAndClose(client);
-            if (server != null) flushAndClose(server);
+            if (server != null) {
+                toServer.drain();
+                flushAndClose(server);
+            }
         }
         notifyClosedWhenDone();
     }

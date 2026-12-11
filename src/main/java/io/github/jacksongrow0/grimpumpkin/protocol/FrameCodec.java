@@ -22,8 +22,9 @@ public final class FrameCodec extends ByteToMessageCodec<ByteBuf> {
                 in.readerIndex(start);
                 return;
             }
-            // A buffer of its own, not a slice of the read buffer: a packet listener may rewrite it, longer.
-            out.add(ctx.alloc().buffer(length).writeBytes(in, length));
+            // A slice of the read buffer: the session copies it into a buffer of its own only for a tap that may
+            // rewrite it (see PacketTap.wants).
+            out.add(in.readRetainedSlice(length));
         }
     }
 

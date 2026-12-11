@@ -2,6 +2,7 @@ package io.github.jacksongrow0.grimpumpkin.grim;
 
 import ac.grim.grimac.shaded.packetevents.event.PacketListener;
 import ac.grim.grimac.shaded.packetevents.event.PacketListenerPriority;
+import ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketTypeCommon;
 import ac.grim.grimac.shaded.packetevents.protocol.player.User;
 import io.github.jacksongrow0.grimpumpkin.api.RelayApi;
 import io.github.jacksongrow0.grimpumpkin.api.RelayExtension;
@@ -115,6 +116,14 @@ final class Extensions {
 
         @Override
         public void listen(PacketListener listener, PacketListenerPriority priority) {
+            grim.wantEverythingFromUnchecked();
+            grim.packetEvents().getEventManager().registerListener(listener, priority);
+        }
+
+        @Override
+        public void listen(PacketListener listener, PacketListenerPriority priority,
+                Collection<? extends PacketTypeCommon> types) {
+            grim.wantFromUnchecked(types);
             grim.packetEvents().getEventManager().registerListener(listener, priority);
         }
 

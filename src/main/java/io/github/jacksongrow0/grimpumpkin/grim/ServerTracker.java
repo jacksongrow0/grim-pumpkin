@@ -22,6 +22,7 @@ import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerS
 import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerSetSlot;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerUnloadChunk;
 import ac.grim.grimac.shaded.packetevents.wrapper.play.server.WrapperPlayServerWindowItems;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -31,6 +32,34 @@ import java.util.concurrent.ConcurrentHashMap;
  * (PacketEvents' MONITOR priority), after Grim, on packets that go through.
  */
 final class ServerTracker implements PacketListener {
+    /**
+     * Every play packet this tracker and {@link SessionState} read: the ones unchecked players' packets must still go
+     * through PacketEvents for (see GrimPumpkin's filter). Keep in step with both switches.
+     */
+    static final List<PacketTypeCommon> TYPES = List.of(
+            // SessionState.sent
+            PacketType.Play.Server.JOIN_GAME, PacketType.Play.Server.RESPAWN, PacketType.Play.Server.PLAYER_ABILITIES,
+            PacketType.Play.Server.KEEP_ALIVE, PacketType.Play.Server.UPDATE_HEALTH, PacketType.Play.Server.CHANGE_GAME_STATE,
+            PacketType.Play.Server.INITIALIZE_WORLD_BORDER, PacketType.Play.Server.WORLD_BORDER_CENTER,
+            PacketType.Play.Server.WORLD_BORDER_SIZE, PacketType.Play.Server.ENTITY_EFFECT,
+            PacketType.Play.Server.REMOVE_ENTITY_EFFECT, PacketType.Play.Server.UPDATE_ATTRIBUTES,
+            PacketType.Play.Server.SPAWN_ENTITY, PacketType.Play.Server.ENTITY_RELATIVE_MOVE,
+            PacketType.Play.Server.ENTITY_RELATIVE_MOVE_AND_ROTATION, PacketType.Play.Server.ENTITY_TELEPORT,
+            PacketType.Play.Server.ENTITY_POSITION_SYNC, PacketType.Play.Server.DESTROY_ENTITIES,
+            PacketType.Play.Server.ENTITY_METADATA, PacketType.Play.Server.SET_PASSENGERS,
+            PacketType.Play.Server.PLAYER_POSITION_AND_LOOK,
+            // SessionState.received
+            PacketType.Play.Client.PLAYER_POSITION, PacketType.Play.Client.PLAYER_POSITION_AND_ROTATION,
+            PacketType.Play.Client.PLAYER_ROTATION, PacketType.Play.Client.PLAYER_FLYING, PacketType.Play.Client.KEEP_ALIVE,
+            PacketType.Play.Client.PLAYER_ABILITIES, PacketType.Play.Client.TELEPORT_CONFIRM,
+            // This tracker
+            PacketType.Play.Server.CHUNK_DATA, PacketType.Play.Server.UNLOAD_CHUNK, PacketType.Play.Server.BLOCK_CHANGE,
+            PacketType.Play.Server.MULTI_BLOCK_CHANGE, PacketType.Play.Server.WINDOW_ITEMS, PacketType.Play.Server.SET_SLOT,
+            PacketType.Play.Server.SET_PLAYER_INVENTORY, PacketType.Play.Server.HELD_ITEM_CHANGE,
+            PacketType.Play.Server.OPEN_WINDOW, PacketType.Play.Server.OPEN_HORSE_WINDOW, PacketType.Play.Server.CLOSE_WINDOW,
+            PacketType.Play.Client.HELD_ITEM_CHANGE, PacketType.Play.Client.CREATIVE_INVENTORY_ACTION,
+            PacketType.Play.Client.CLOSE_WINDOW, PacketType.Play.Client.PLAYER_INPUT);
+
     private final ClientVersion version;
     private final Map<String, ServerWorld> worlds = new ConcurrentHashMap<>();
 

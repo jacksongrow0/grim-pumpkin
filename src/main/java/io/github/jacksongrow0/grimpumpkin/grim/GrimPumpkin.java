@@ -6,6 +6,8 @@ import ac.grim.grimac.player.GrimPlayer;
 import ac.grim.grimac.shaded.packetevents.PacketEvents;
 import ac.grim.grimac.shaded.packetevents.event.PacketListenerPriority;
 import ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketType;
+import ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketTypeCommon;
+import ac.grim.grimac.shaded.packetevents.protocol.player.ClientVersion;
 import ac.grim.grimac.shaded.packetevents.manager.server.ServerVersion;
 import io.github.jacksongrow0.grimpumpkin.protocol.Direction;
 import io.github.jacksongrow0.grimpumpkin.protocol.PacketIds;
@@ -20,6 +22,8 @@ import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collection;
+import java.util.List;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -41,14 +45,63 @@ public final class GrimPumpkin implements PacketTap {
     private final int teleportConfirm;
     private final int configPluginMessage;
     private final int playPluginMessage;
+    private final ClientVersion client;
+    /**
+     * The play packets, by id, that go through PacketEvents for players Grim doesn't check: what the relay's own
+     * listeners read (the session's state, Grim's commands, PacketEvents' connection states) and what extensions asked
+     * for. The rest (other entities' rotations, sounds, particles: most of a busy server's traffic) is relayed
+     * untouched. Checked players' packets all go through, as Grim needs them.
+     */
+    private final boolean[] uncheckedClientbound = new boolean[256], uncheckedServerbound = new boolean[256];
+    private volatile boolean uncheckedEverything;
 
     private GrimPumpkin(RelayPacketEvents packets, RelayPlatform platform) {
         this.packets = packets;
         this.platform = platform;
-        var client = packets.version.toClientVersion();
+        this.client = packets.version.toClientVersion();
         this.teleportConfirm = PacketType.Play.Client.TELEPORT_CONFIRM.getId(client);
         this.configPluginMessage = PacketType.Configuration.Client.PLUGIN_MESSAGE.getId(client);
         this.playPluginMessage = PacketType.Play.Client.PLUGIN_MESSAGE.getId(client);
+        wantFromUnchecked(ServerTracker.TYPES);
+        wantFromUnchecked(List.of(
+                // Grim's commands (RelayCommands).
+                PacketType.Play.Client.CHAT_COMMAND, PacketType.Play.Client.CHAT_COMMAND_UNSIGNED,
+                PacketType.Play.Client.TAB_COMPLETE, PacketType.Play.Server.DECLARE_COMMANDS,
+                // PacketEvents' connection states (InternalPacketListener).
+                PacketType.Play.Server.JOIN_GAME, PacketType.Play.Server.RESPAWN,
+                PacketType.Play.Server.CONFIGURATION_START, PacketType.Play.Client.CONFIGURATION_ACK,
+                // ViaVersion's report of the player's real version (checkOrExemptTranslated).
+                PacketType.Play.Client.PLUGIN_MESSAGE));
+    }
+
+    /** Has these play packets of unchecked players go through PacketEvents (see {@link #uncheckedClientbound}). */
+    synchronized void wantFromUnchecked(Collection<? extends PacketTypeCommon> types) {
+        for (PacketTypeCommon type : types) {
+            boolean[] wanted;
+            int id;
+            if (type instanceof PacketType.Play.Server server) {
+                wanted = uncheckedClientbound;
+                id = server.getId(client);
+            } else if (type instanceof PacketType.Play.Client player) {
+                wanted = uncheckedServerbound;
+                id = player.getId(client);
+            } else {
+                continue; // Other states always go through.
+            }
+            if (id >= 0 && id < wanted.length) wanted[id] = true;
+        }
+        uncheckedEverything = uncheckedEverything; // Publishes the arrays' writes (volatile write).
+    }
+
+    /** Has every packet of unchecked players go through PacketEvents: a listener that didn't say what it reads. */
+    void wantEverythingFromUnchecked() {
+        uncheckedEverything = true;
+    }
+
+    private boolean wantedFromUnchecked(Direction direction, int id) {
+        if (uncheckedEverything) return true;
+        boolean[] wanted = direction == Direction.SERVERBOUND ? uncheckedServerbound : uncheckedClientbound;
+        return id < 0 || id >= wanted.length || wanted[id];
     }
 
     /**
@@ -149,8 +202,16 @@ public final class GrimPumpkin implements PacketTap {
     }
 
     @Override
+    public boolean wants(Session session, Direction direction, ProtocolState state, int id) {
+        if (state != ProtocolState.PLAY) return true;
+        if (!(session.attachment() instanceof GrimSession grim)) return false;
+        return grim.checked() || wantedFromUnchecked(direction, id);
+    }
+
+    @Override
     public boolean packet(Session session, Direction direction, ProtocolState state, int id, ByteBuf packet) {
         if (!(session.attachment() instanceof GrimSession grim)) return true;
+        if (state == ProtocolState.PLAY && !grim.checked() && !wantedFromUnchecked(direction, id)) return true;
         try {
             if (direction == Direction.SERVERBOUND) {
                 if ((state == ProtocolState.CONFIGURATION && id == configPluginMessage)

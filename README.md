@@ -109,6 +109,12 @@ by Grim or not, on the player's event loop, cancellable), join and quit hooks, a
 `checkOnJoin` and `promote`. Compile against the Grim jar grim-pumpkin ships (PacketEvents is shaded inside it), and
 don't bundle it.
 
+Play packets of players Grim doesn't check skip PacketEvents unless something reads them: the relay's own tracking,
+or a listener registered with the packet types it needs (`listen(listener, priority, types)`). The rest (other
+entities' rotations, sounds, particles: most of a busy server's traffic) is forwarded as it arrived, uncopied, framed
+straight into one write per read batch. A listener registered without types gets every packet of every player, at
+several times the relay's CPU on a busy server.
+
 ## Building and testing
 
 ```sh
