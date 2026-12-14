@@ -54,8 +54,6 @@ import java.util.logging.Logger;
  */
 final class RelayCommands implements PacketListener {
     private static final Logger LOG = Logger.getLogger("grim-pumpkin");
-    // Brigadier's greedy string: the rest of the line, completed by asking the server (here, the relay).
-    private static final int GREEDY_PHRASE = 2;
     private static final ResourceLocation ASK_SERVER = new ResourceLocation("minecraft", "ask_server");
 
     private final CommandManager<Sender> manager;
@@ -169,8 +167,9 @@ final class RelayCommands implements PacketListener {
         Node root = nodes.get(tree.getRootIndex());
         List<Integer> rootChildren = new ArrayList<>(root.getChildren());
         int args = nodes.size();
-        nodes.add(new Node((byte) (0x02 | 0x04 | 0x10), List.of(), 0, "args", Parsers.BRIGADIER_STRING,
-                List.of(GREEDY_PHRASE), ASK_SERVER));
+        // The rest of the line, completed by asking the server (here, the relay). Not BRIGADIER_STRING: 26.4 has no such
+        // type, so it would be sent as -1, and ViaBackwards disconnects older clients over it.
+        nodes.add(new Node((byte) (0x02 | 0x04 | 0x10), List.of(), 0, "args", Parsers.GREEDY_STRING, List.of(), ASK_SERVER));
         for (String name : roots) {
             rootChildren.add(nodes.size());
             nodes.add(new Node((byte) (0x01 | 0x04), List.of(args), 0, name, (Parsers.Parser) null, null, null));

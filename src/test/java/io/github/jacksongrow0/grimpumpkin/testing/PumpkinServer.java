@@ -8,10 +8,10 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * A real Pumpkin server for live tests: the binary PUMPKIN_BIN names (the release this project targets:
- * 0.2.2+26.3-26.60, protocol 777), on localhost behind Velocity-style forwarding.
+ * 0.3.0+26.4-26.70, protocol 778), on localhost behind Velocity-style forwarding.
  */
 public final class PumpkinServer implements AutoCloseable {
-    public static final int PROTOCOL = 777;
+    public static final int PROTOCOL = 778;
     public static final String SECRET = "grim-pumpkin-test-secret";
 
     public final int port;
@@ -53,7 +53,10 @@ public final class PumpkinServer implements AutoCloseable {
     }
 
     private static String config(int port, boolean compression) {
+        // allow_flight: Grim judges flying; Pumpkin would kick the bots that do.
         return """
+                allow_flight = true
+
                 [networking.java]
                 enabled = true
                 address = "127.0.0.1:%d"

@@ -212,7 +212,7 @@ class GrimLiveTest {
             prev.pluginMessage("vv:proxy_details", ("{\"version\":" + (PumpkinServer.PROTOCOL - 1) + "}").getBytes(StandardCharsets.UTF_8));
             // What ViaVersion on a Velocity proxy sends for each player: their real version. Grim's own handling kicks.
             old.pluginMessage("vv:proxy_details", "{\"version\":767,\"versionName\":\"1.21.1\"}".getBytes(StandardCharsets.UTF_8));
-            same.pluginMessage("vv:proxy_details", ("{\"version\":" + PumpkinServer.PROTOCOL + ",\"versionName\":\"26.3\"}").getBytes(StandardCharsets.UTF_8));
+            same.pluginMessage("vv:proxy_details", ("{\"version\":" + PumpkinServer.PROTOCOL + ",\"versionName\":\"26.4\"}").getBytes(StandardCharsets.UTF_8));
             Thread.sleep(500);
             // The release just before the server's is checked as the server's; older ones aren't checked at all.
             for (int i = 0; i < 5; i++) {
@@ -225,10 +225,10 @@ class GrimLiveTest {
             b.join();
             c.join();
             assertNull(prev.disconnect, "Kicked for ViaVersion's message: " + prev.disconnect);
-            assertTrue(flags.stream().anyMatch(f -> f.startsWith("via_prev: BadPacketsD")), "Grim skipped a 26.2 player: " + flags);
+            assertTrue(flags.stream().anyMatch(f -> f.startsWith("via_prev: BadPacketsD")), "Grim skipped a 26.3 player: " + flags);
             assertNull(old.disconnect, "Kicked for ViaVersion's message: " + old.disconnect);
             assertNull(same.disconnect, "Kicked for ViaVersion's message: " + same.disconnect);
-            assertTrue(flags.stream().noneMatch(f -> f.startsWith("via_old:")), "Grim checked a 1.21 player as 26.3: " + flags);
+            assertTrue(flags.stream().noneMatch(f -> f.startsWith("via_old:")), "Grim checked a 1.21 player as 26.4: " + flags);
             assertTrue(flags.stream().anyMatch(f -> f.startsWith("via_same: BadPacketsD")), "Grim stopped checking: " + flags);
             noErrors();
         }
@@ -491,6 +491,8 @@ class GrimLiveTest {
             settle(player);
             // /grim is in the command tree of those who may use it, completed by the relay.
             assertTrue(staff.commandTree.contains("grimac"), "/grim isn't in the operator's command tree");
+            // Its argument's type: greedy_string, 20 in 26.4. An unknown type (-1) disconnects clients behind ViaBackwards.
+            assertTrue(staff.commandTree.contains("\u0004args\u0014"), "/grim's argument has the wrong type");
             assertFalse(player.commandTree.contains("grimac"), "/grim is in a non-operator's command tree");
             staff.command("grim alerts");
             player.command("grim alerts");

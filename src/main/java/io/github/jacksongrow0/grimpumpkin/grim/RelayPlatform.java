@@ -428,7 +428,7 @@ final class RelayPlatform implements PlatformLoader {
 
     /**
      * Item use as the server sees it: Grim's packet tracking (a vanilla server agrees with it). Grim resets the
-     * server's item use only as workarounds for older servers' bugs, which Pumpkin (26.3) doesn't have.
+     * server's item use only as workarounds for older servers' bugs, which Pumpkin (26.4) doesn't have.
      */
     private final ItemResetHandler itemReset = new ItemResetHandler() {
         @Override public void resetItemUsage(PlatformPlayer player) {}

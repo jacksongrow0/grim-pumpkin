@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "io.github.jacksongrow0"
-version = "0.1.0-SNAPSHOT"
+version = "0.1.0"
 
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(25)
@@ -19,8 +19,8 @@ repositories {
 
 // GrimAC publishes only a Bukkit jar. grim-pumpkin runs it unchanged and never starts its Bukkit entrypoint, so the
 // pinned release is downloaded and checked here rather than taken from a Maven repository. To upgrade, change both.
-val grimUrl = "https://cdn.modrinth.com/data/LJNGWSvH/versions/ToQipIMA/grimac-bukkit-2.3.75-8f94804.jar"
-val grimSha256 = "47bf94e345813ed8fa349feb812bae3e76a70f839e685ab6383ceffb465c6b05"
+val grimUrl = "https://cdn.modrinth.com/data/LJNGWSvH/versions/U78MQ1Y4/grimac-bukkit-2.3.75-2168f82.jar"
+val grimSha256 = "8f29f5a358c5a9dc283152a6d42540576df495f8cb91cf210351057b1aff0e47"
 val grimJar = layout.buildDirectory.file("grim/grimac.jar")
 
 val downloadGrim by tasks.registering {
@@ -61,6 +61,16 @@ val jvmFlags = listOf("-DGrimPlatformOverride=fabric", "-DGrimKickOnViaProxy=fal
 application {
     mainClass = "io.github.jacksongrow0.grimpumpkin.Main"
     applicationDefaultJvmArgs = jvmFlags
+}
+
+distributions.main {
+    contents { from("LICENSE", "README.md") }
+}
+
+// The test bot and the Pumpkin harness, released for extensions' own live tests.
+val testJar by tasks.registering(Jar::class) {
+    archiveClassifier = "tests"
+    from(sourceSets.test.get().output)
 }
 
 tasks.test {

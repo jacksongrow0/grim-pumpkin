@@ -17,8 +17,8 @@ import java.util.logging.Logger;
 public final class Main {
     private static final Logger LOG = Logger.getLogger(Main.class.getName());
 
-    /** The protocol Pumpkin 0.2.2 speaks: Minecraft 26.3. */
-    static final int PUMPKIN_PROTOCOL = 777;
+    /** The protocol Pumpkin 0.3.0 speaks: Minecraft 26.4. */
+    static final int PUMPKIN_PROTOCOL = 778;
 
     private Main() {}
 

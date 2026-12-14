@@ -2,6 +2,7 @@ package io.github.jacksongrow0.grimpumpkin.api;
 
 import ac.grim.grimac.shaded.packetevents.event.PacketListener;
 import ac.grim.grimac.shaded.packetevents.event.PacketListenerPriority;
+import ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketType;
 import ac.grim.grimac.shaded.packetevents.protocol.packettype.PacketTypeCommon;
 import ac.grim.grimac.shaded.packetevents.protocol.player.User;
 import java.nio.file.Path;
@@ -34,6 +35,12 @@ public interface RelayApi {
      * a busy server: prefer this whenever the listener's packets are known.
      */
     void listen(PacketListener listener, PacketListenerPriority priority, Collection<? extends PacketTypeCommon> types);
+
+    /**
+     * Passes these server packets to {@code rewriter} on their way out, for every joined player. One rewriter a type:
+     * the last call wins.
+     */
+    void rewrite(Collection<PacketType.Play.Server> types, OutboundRewriter rewriter);
 
     /** The player of a packet event's user; empty before the player has joined (login, configuration). */
     Optional<RelayPlayer> player(User user);

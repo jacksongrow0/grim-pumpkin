@@ -10,8 +10,8 @@ Pumpkin, sees every packet in order, and gives Grim what a Bukkit server would.
 Player ─► Velocity ─► grim-pumpkin (relay + Grim) ─► Pumpkin (localhost)
 ```
 
-> **Status: early development.** Players join and play through the relay on Pumpkin 0.2.2 (Minecraft 26.3, protocol
-> 777) while Grim checks them, sets cheaters back, and alerts Pumpkin's operators; `/grim` works in game. Tested with
+> **Status: early development.** Players join and play through the relay on Pumpkin 0.3.0 (Minecraft 26.4, protocol
+> 778) while Grim checks them, sets cheaters back, and alerts Pumpkin's operators; `/grim` works in game. Tested with
 > scripted bots only, not yet with real clients or real cheats under load. Don't rely on it on a live server yet.
 
 Not affiliated with GrimAC or Pumpkin.
@@ -43,7 +43,7 @@ Not affiliated with GrimAC or Pumpkin.
 Needs Java 25.
 
 ```sh
-./gradlew installDist
+./gradlew installDist # or unpack a release's grim-pumpkin-<version>.zip
 build/install/grim-pumpkin/bin/grim-pumpkin --bind 0.0.0.0:25565 --backend 127.0.0.1:25566
 ```
 

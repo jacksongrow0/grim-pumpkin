@@ -24,7 +24,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** The relay against a scripted server: bytes arrive unchanged both ways, through every state and compression. */
 class RelayTest {
-    private static final int PROTOCOL = 777; // 26.3
+    private static final int PROTOCOL = 778; // 26.4
     private static final PacketIds IDS = PacketIds.of(PROTOCOL);
     /** A serverbound play id the test's tap drops. */
     private static final int DROPPED = 0x30;

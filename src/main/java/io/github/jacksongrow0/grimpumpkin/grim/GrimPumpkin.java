@@ -12,6 +12,7 @@ import ac.grim.grimac.shaded.packetevents.manager.server.ServerVersion;
 import io.github.jacksongrow0.grimpumpkin.protocol.Direction;
 import io.github.jacksongrow0.grimpumpkin.protocol.PacketIds;
 import io.github.jacksongrow0.grimpumpkin.protocol.ProtocolState;
+import io.github.jacksongrow0.grimpumpkin.protocol.Wire;
 import io.github.jacksongrow0.grimpumpkin.relay.PacketTap;
 import io.github.jacksongrow0.grimpumpkin.relay.Session;
 import io.netty.buffer.ByteBuf;
@@ -40,7 +41,7 @@ public final class GrimPumpkin implements PacketTap {
     private final RelayPacketEvents packets;
     private final RelayPlatform platform;
     private volatile Extensions extensions;
-    /** Protocols behind the server's still checked as the server's own: 26.2 (776) on a 26.3 (777) server. */
+    /** Protocols behind the server's still checked as the server's own: 26.3 (777) on a 26.4 (778) server. */
     private static final int CHECKED_VERSIONS_BEHIND = 1;
     private final int teleportConfirm;
     private final int configPluginMessage;
@@ -54,6 +55,11 @@ public final class GrimPumpkin implements PacketTap {
      */
     private final boolean[] uncheckedClientbound = new boolean[256], uncheckedServerbound = new boolean[256];
     private volatile boolean uncheckedEverything;
+
+    /** What an extension rewrites on its way to the client, by packet id. */
+    private record Rewrite(PacketTypeCommon type, io.github.jacksongrow0.grimpumpkin.api.OutboundRewriter by) {}
+
+    private volatile Rewrite[] rewrites = new Rewrite[256];
 
     private GrimPumpkin(RelayPacketEvents packets, RelayPlatform platform) {
         this.packets = packets;
@@ -93,6 +99,27 @@ public final class GrimPumpkin implements PacketTap {
         uncheckedEverything = uncheckedEverything; // Publishes the arrays' writes (volatile write).
     }
 
+    synchronized void rewrite(Collection<PacketType.Play.Server> types,
+            io.github.jacksongrow0.grimpumpkin.api.OutboundRewriter rewriter) {
+        Rewrite[] next = rewrites.clone();
+        for (var type : types) next[type.getId(client)] = new Rewrite(type, rewriter);
+        wantFromUnchecked(types); // Otherwise they'd be forwarded as slices of the read buffer.
+        rewrites = next;
+    }
+
+    /** Hands a play packet (id first) that is about to go to the client to its rewriter, if it has one. */
+    void rewriteOut(GrimSession grim, ByteBuf packet, java.util.function.Consumer<ByteBuf> after) {
+        if (!grim.joined() || !packet.isReadable()) return;
+        int start = packet.readerIndex();
+        int id = Wire.readVarInt(packet);
+        Rewrite rewrite = id >= 0 && id < rewrites.length ? rewrites[id] : null;
+        try {
+            if (rewrite != null) rewrite.by.rewrite(grim.view, rewrite.type, packet, after);
+        } finally {
+            packet.readerIndex(start);
+        }
+    }
+
     /** Has every packet of unchecked players go through PacketEvents: a listener that didn't say what it reads. */
     void wantEverythingFromUnchecked() {
         uncheckedEverything = true;
@@ -108,7 +135,7 @@ public final class GrimPumpkin implements PacketTap {
      * Loads and starts Grim. Its files (config.yml, permissions.yml and the rest) live in {@code dataFolder}; a missing
      * config.yml is written from Grim's own (see {@link #writeConfig}).
      *
-     * @param serverProtocol the Minecraft protocol Pumpkin speaks (777: 26.3)
+     * @param serverProtocol the Minecraft protocol Pumpkin speaks (778: 26.4)
      * @param pumpkinFolder  Pumpkin's working folder, for its operators (data/ops.json); null if unknown
      */
     public static synchronized GrimPumpkin install(Path dataFolder, int serverProtocol, Path pumpkinFolder) {
@@ -196,7 +223,7 @@ public final class GrimPumpkin implements PacketTap {
 
     @Override
     public void opened(Session session) {
-        GrimSession grim = new GrimSession(session);
+        GrimSession grim = new GrimSession(session, this);
         session.attachment(grim);
         grim.opened();
     }
@@ -227,6 +254,9 @@ public final class GrimPumpkin implements PacketTap {
                 }
             } else {
                 grim.sending(packet);
+                if (state == ProtocolState.PLAY) {
+                    rewriteOut(grim, packet, next -> session.afterForward(() -> session.sendToClient(next, false)));
+                }
             }
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "Grim failed on a " + direction.name().toLowerCase() + " " + state + " packet 0x"

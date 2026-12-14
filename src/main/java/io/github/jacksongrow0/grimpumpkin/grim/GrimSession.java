@@ -57,6 +57,7 @@ final class GrimSession {
 
     /** What Pumpkin has told this player, for a promotion (see {@link SessionState}). */
     final SessionState state = new SessionState();
+    private final GrimPumpkin owner;
     /** This player as extensions see it. */
     final PlayerView view = new PlayerView(this);
     // Whether Grim checks this player. Unchecked: Grim keeps no state for them, and its listeners pass them by.
@@ -74,7 +75,8 @@ final class GrimSession {
     // The player's last movement input (Player Input flags), to restore after the relay dismounts them.
     private volatile WrapperPlayClientPlayerInput lastInput;
 
-    GrimSession(Session session) {
+    GrimSession(Session session, GrimPumpkin owner) {
+        this.owner = owner;
         this.session = session;
         this.channel = session.client();
         this.user = new User(channel, ConnectionState.HANDSHAKING, null, new UserProfile(null, null));
@@ -387,16 +389,24 @@ final class GrimSession {
                     buffer.release();
                     return;
                 }
-                session.sendToClient(buffer, true);
+                toClient(buffer);
                 runAfterSend(post);
                 runAfterSend(pre);
             } else {
-                session.sendToClient(buffer, true);
+                toClient(buffer);
             }
         } catch (Exception e) {
             LOG.log(Level.SEVERE, "Could not send a Grim packet to " + name(), e);
             if (buffer.refCnt() > 0) buffer.release();
         }
+    }
+
+    /** Grim's packets are rewritten too: the blocks it resends are the server's. */
+    private void toClient(ByteBuf buffer) {
+        List<ByteBuf> after = new java.util.ArrayList<>(0);
+        if (user.getEncoderState() == ConnectionState.PLAY) owner.rewriteOut(this, buffer, after::add);
+        session.sendToClient(buffer, after.isEmpty());
+        for (int i = 0; i < after.size(); i++) session.sendToClient(after.get(i), i == after.size() - 1);
     }
 
     private static void runAfterSend(PacketSendEvent event) {

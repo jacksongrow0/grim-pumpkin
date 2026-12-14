@@ -12,9 +12,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      # The Pumpkin release the live test targets (Minecraft 26.3, protocol 777). Change both together.
-      PUMPKIN_URL: https://github.com/Pumpkin-MC/Pumpkin/releases/download/0.2.2%2B26.3-26.60/pumpkin-X64-Linux
-      PUMPKIN_SHA256: 3755df414cdece664223388a93421c5c674682f5b9264387416b8a9074cd8d59
+      # The Pumpkin release the live test targets (Minecraft 26.4, protocol 778). Change both together.
+      PUMPKIN_URL: https://github.com/Pumpkin-MC/Pumpkin/releases/download/0.3.0%2B26.4-26.70/pumpkin-X64-Linux
+      PUMPKIN_SHA256: 2faa9a85fe88d8d11769e2d9fd470ca16a649e9d96ca4efbc4be7f8ca9751739
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
